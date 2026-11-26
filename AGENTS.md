@@ -207,6 +207,11 @@ Mixins:
 - `MixinManager.compile` is slow and runs on the attach thread; `apply` (the redefinition) and the mod's start run
   in one task on the client thread while the singleplayer server waits (`ModLoader.runOnGameThread`). A mod's
   handlers running before its start crashed LiquidBounce in a world. A dedicated server keeps ticking meanwhile.
+- On a client outside a world `Loading` puts the game's `LoadingOverlay` up from the start of a load until the
+  task on the client thread begins, unless another overlay is up. It is gone before the mods start, so a mod that
+  starts over several ticks shows its own. A resource reload asked for while a `LoadingOverlay` is up waits until
+  it is gone. In a world neither shows an overlay: the player would be blind while the game goes on.
+  `Loading` refuses a load while the game is still starting (no `Minecraft.gui` yet), before anything is loaded.
 - The game's Mixin named merged handlers, unique methods and fields after counters of its own run;
   `Outliner.rename` gives ours the loaded names, or every class the framework mixed would look changed.
 - `Rewriter` writes a call kind (named after the instruction it replaces) and `Linker` links it: change them
