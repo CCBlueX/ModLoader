@@ -128,6 +128,8 @@ quilt or forge, another session's game test included.
   the overloads its `@Inject` handler's parameters and its points' targets fit (`MixinHost.pin`): Mixin takes the
   first by that name, on Forge often the framework's (`EntityFluidInteraction.applyCurrentTo`,
   `Player.getDestroySpeed`, `ModelBlockRenderer.tesselateBlock`). Everything else stays strict.
+- A Fabric layer's loader can subclass `FabricLoaderImpl` with its own `modMap`, `mods` and a cached
+  `modContainerMap`: `ModContainers` uses the subclass's fields and builds that map again.
 - Quilt Loader ships Fabric Loader's classes (`FabricLoaderImpl`, `FabricLauncherBase`, Knot) as shims over its
   own: `Fabric.isPresent` is false on Quilt. The Quilt adapter reads and starts Fabric mods through the Fabric
   adapter; only the mod list and entrypoints are Quilt's own. Quilt names its mods' mixin configs

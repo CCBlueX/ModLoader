@@ -18,6 +18,7 @@ import net.fabricmc.api.EnvType;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.entrypoint.EntrypointContainer;
+import net.fabricmc.loader.impl.FabricLoaderImpl;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -80,12 +81,13 @@ final class FabricMod extends ModFile {
         return !array(entrypoints, "main").isEmpty() || !array(entrypoints, side()).isEmpty();
     }
 
+    /** A loader of the game's own Fabric layer may keep Fabric Loader's mod list, where mods find their container. */
     @Override
     public void register(ModClassLoader loader) throws ReflectiveOperationException, IOException {
-        if (Fabric.isOwnLayer()) {
+        if (!hasModList()) {
             return;
         }
-        if (!Fabric.isBroughtIn()) {
+        if (!Fabric.isBroughtIn() && !Fabric.isOwnLayer()) {
             jars = loader.getURLs();
             Knot.show(jars, true);
         }
@@ -94,12 +96,16 @@ final class FabricMod extends ModFile {
 
     @Override
     public void stop() {
-        if (!Fabric.isOwnLayer()) {
+        if (hasModList()) {
             ModContainers.remove(id);
         }
         if (jars != null) {
             Knot.show(jars, false);
         }
+    }
+
+    private static boolean hasModList() {
+        return FabricLoader.getInstance() instanceof FabricLoaderImpl;
     }
 
     /**

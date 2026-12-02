@@ -62,10 +62,10 @@ loading. ModLoader does not bypass these controls.
 ### A Fabric of the game's own
 
 Some clients run Fabric through a layer of their own: the Fabric Loader API and its classes are there, but the loader
-is a subclass of `FabricLoaderImpl` with a mod list of its own, and it refuses `Knot.getClassByteArray` after the
-game started. ModLoader runs such a mod's entrypoints itself and leaves that mod list alone, so the mod is not in it
-and other mods do not find it through `FabricLoader`. The bridge class goes into the game's class loader, which such
-a layer does not delegate to the bootstrap loader.
+is a subclass of `FabricLoaderImpl`, its launcher is no Knot and refuses the classes as they were before its mixins.
+ModLoader adds the mods to that loader's mod list, where they find their own container, and runs their entrypoints
+itself. The bridge class goes into the game's class loader, which such a layer does not delegate to the bootstrap
+loader.
 
 ## What runs
 

@@ -9,6 +9,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.jar.JarFile;
 import net.fabricmc.loader.api.LanguageAdapter;
 import net.fabricmc.loader.impl.FabricLoaderImpl;
@@ -25,7 +26,9 @@ import net.fabricmc.loader.impl.metadata.VersionOverrides;
 /**
  * Fabric Loader's list of mods, which a mod asks for its own container, version and files, and its entrypoints,
  * which mods ask for the entrypoints of a key. The loader fills both at startup and has no way in afterwards, so
- * this goes through its private members; a loader that renames them fails the load with the name it misses.
+ * this goes through its private members; a loader that renames them fails the load with the name it misses. A
+ * loader that extends Fabric Loader's can have fields of its own by the same names, and a map of the containers by
+ * id it builds once.
  *
  * @agent claude-fable-5-2
  * @agent claude-opus-5-5
@@ -79,9 +82,37 @@ final class ModContainers {
     }
 
     private static void addMod(Object candidate) throws ReflectiveOperationException {
-        Method addMod = FabricLoaderImpl.class.getDeclaredMethod("addMod", ModCandidateImpl.class);
+        // The loader's own, which fills the fields remove() empties again.
+        Method addMod = null;
+        for (Class<?> type = FabricLoaderImpl.INSTANCE.getClass(); addMod == null; type = type.getSuperclass()) {
+            try {
+                addMod = type.getDeclaredMethod("addMod", ModCandidateImpl.class);
+            } catch (NoSuchMethodException e) {
+                if (type == FabricLoaderImpl.class) {
+                    throw e;
+                }
+            }
+        }
         addMod.setAccessible(true);
         addMod.invoke(FabricLoaderImpl.INSTANCE, candidate);
+        rebuildContainerMap();
+    }
+
+    private static void rebuildContainerMap() throws ReflectiveOperationException {
+        Class<?> type = FabricLoaderImpl.INSTANCE.getClass();
+        Field cached;
+        Method build;
+        try {
+            cached = type.getDeclaredField("modContainerMap");
+            build = type.getDeclaredMethod("buildModContainerMap");
+        } catch (NoSuchFieldException | NoSuchMethodException _) {
+            return;
+        }
+        cached.setAccessible(true);
+        build.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        AtomicReference<Object> map = (AtomicReference<Object>) cached.get(FabricLoaderImpl.INSTANCE);
+        map.set(build.invoke(FabricLoaderImpl.INSTANCE));
     }
 
     static void remove(String id) {
@@ -115,14 +146,22 @@ final class ModContainers {
             }
             // A key without entries counts as one some mod has.
             entries.values().removeIf(List::isEmpty);
+            rebuildContainerMap();
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
         }
     }
 
+    /** The loader's own field of that name, else Fabric Loader's. */
     private static Field field(String name) throws NoSuchFieldException {
-        Field field = FabricLoaderImpl.class.getDeclaredField(name);
-        field.setAccessible(true);
-        return field;
+        for (Class<?> type = FabricLoaderImpl.INSTANCE.getClass(); type != Object.class; type = type.getSuperclass()) {
+            try {
+                Field field = type.getDeclaredField(name);
+                field.setAccessible(true);
+                return field;
+            } catch (NoSuchFieldException _) {
+            }
+        }
+        throw new NoSuchFieldException(name);
     }
 }
