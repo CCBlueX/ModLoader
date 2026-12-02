@@ -3,6 +3,7 @@ package net.minecraft.server;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.lang.ref.WeakReference;
 import java.util.function.Supplier;
 import net.minecraft.world.Bookshelf;
 import net.minecraft.world.Counter;
@@ -14,6 +15,7 @@ import net.minecraft.world.Vault;
  * the commands it reads, one per line, and prints what they return.
  *
  * @agent claude-fable-5-2
+ * @agent gemini-4-neon
  */
 public final class Main {
 
@@ -27,6 +29,9 @@ public final class Main {
 
     /** For a loaded mod to answer the {@code hook} command. */
     public static Supplier<String> hook;
+
+    /** Weak reference a test mod can register to verify its class loader gets collected after unload. */
+    public static WeakReference<ClassLoader> trackedLoader;
 
     private Main() {
     }
@@ -46,6 +51,17 @@ public final class Main {
                     case "server" -> {
                         SERVER.tickServer(() -> true);
                         yield "ticked";
+                    }
+                    case "gc" -> {
+                        for (int i = 0; i < 5 && trackedLoader != null && trackedLoader.get() != null; i++) {
+                            System.gc();
+                            try {
+                                Thread.sleep(20);
+                            } catch (InterruptedException _) {
+                                Thread.currentThread().interrupt();
+                            }
+                        }
+                        yield trackedLoader == null || trackedLoader.get() == null ? "collected" : "alive";
                     }
                     default -> "unknown command";
                 });

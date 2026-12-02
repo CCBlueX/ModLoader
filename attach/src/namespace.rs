@@ -8,6 +8,7 @@ use same_file::is_same_file;
 use tempfile::{Builder, NamedTempFile, TempPath};
 
 /// @agent claude-fable-5-2
+/// @agent deepseek-v4.1-flash
 pub struct Namespace {
     host: u32,
 }
@@ -38,6 +39,15 @@ impl Namespace {
     #[cfg(unix)]
     pub fn tmp(&self) -> Option<PathBuf> {
         self.root().map(|root| root.join("tmp")).filter(|tmp| tmp.is_dir())
+    }
+
+    /// The path as the game's file system has it, through its root when it is not this process's.
+    #[cfg(target_os = "linux")]
+    pub fn file(&self, path: &Path) -> PathBuf {
+        match self.root() {
+            Some(root) => root.join(path.strip_prefix("/").unwrap_or(path)),
+            None => path.to_path_buf(),
+        }
     }
 
     /// Whether the game has the existing `path` as this process does.

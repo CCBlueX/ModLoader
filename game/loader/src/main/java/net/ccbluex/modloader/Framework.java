@@ -1,7 +1,6 @@
 package net.ccbluex.modloader;
 
 import java.io.IOException;
-import java.lang.instrument.Instrumentation;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.function.UnaryOperator;
@@ -13,6 +12,7 @@ import org.jspecify.annotations.Nullable;
  *
  * @agent claude-fable-5-2
  * @agent claude-opus-5-5
+ * @agent gemini-4-neon
  */
 public interface Framework {
 
@@ -57,7 +57,7 @@ public interface Framework {
      * not need it or it cannot come in. Only called when {@link #hasStartedGame} does not hold; a framework brought
      * in earlier stays and only adds what these mods need on top.
      */
-    default @Nullable List<Path> bringIn(List<ModFile> mods, Instrumentation instrumentation) throws IOException {
+    default @Nullable List<Path> bringIn(List<ModFile> mods) throws IOException {
         return null;
     }
 

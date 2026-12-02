@@ -7,10 +7,11 @@ names (`:loader`, `:fabric`); `settings.gradle.kts` maps them to their folders.
 
 | Module | Runs in | Holds |
 |---|---|---|
-| `attach/` | a launcher's process, or its own as the command line tool (crate `modloader`; the program needs feature `cli`) | `ModLoader` (the typed requests), finding games (`Jvm`), HotSpot's attach protocol (`attach.rs`, `attach/unix.rs`, `attach/windows.rs`), a game's Linux namespaces (`namespace.rs`); `main.rs` is the tool |
-| `game/agent/` | the game's system class loader | `Agent`, the entry of `modloader.jar`, built here with the modules below under `lib/`; the tests of the whole |
+| `attach/` | a launcher's process, or its own as the command line tool (crate `modloader`; the program needs feature `cli`) | `ModLoader` (the typed requests), extracting the native agent from `modloader.jar`, finding games (`Jvm`), native library loading (`inject.rs`, `inject/linux.rs`, `inject/windows.rs`, `inject/macos.rs`), a game's Linux namespaces (`namespace.rs`); `main.rs` is the tool |
+| `game/native/` | the game's process, loaded as a native library (`ModLoader_Load`) | `modloader-agent` (Rust `cdylib`), the native JVMTI agent bundled in `modloader.jar` under `lib/native/<os>-<arch>/`: unpacks `lib/`, registers `Jvm`'s native methods, tracks JNI global refs (`refs.rs`), pins un-unmappable shared libraries (`os.rs`) |
+| `game/agent/` | packaging and test harness | builds `modloader.jar` (all jars under `lib/` plus `lib/native/<os>-<arch>/`) and the dist folder; holds the integration tests of the whole |
 | `game/bridge/` | the game's bootstrap class path | `Bridge.link`, the bootstrap method of every call the compiler writes into a class |
-| `game/loader/` | a class loader below the game's | `ModLoader` (the commands), `Mod`, `ModClassLoader`, `Instance` (what the instance says about itself), the `Framework` and `ModFile` contract; in `mixin`: `MixinManager` (redefines and reverts), `Linker` (links the Bridge calls), the `MixinCompiler` contract |
+| `game/loader/` | a class loader below the game's | `ModLoader` (the commands), `Jvm` (native JVMTI bridge), `Natives` (native library and JVM-wide reference cleanup), `Mod`, `ModClassLoader`, `Instance` (what the instance says about itself), the `Framework` and `ModFile` contract; in `mixin`: `MixinManager` (redefines and reverts), `Linker` (links the Bridge calls), the `MixinCompiler` contract |
 | `api/` | same | what mods compile against |
 | `game/framework/<name>/` | same | one `Framework` and `ModFile` per mod framework, found through `META-INF/services` |
 | `game/mixin/` | a `CompilerClassLoader`, new for every compilation, with the bundled Mixin, MixinExtras and ASM | `Compiler`: `MixinSession` runs Mixin, `Outliner` splits a mixed class into redefinition and companion, `Rewriter` hands instructions to `Linker` |
@@ -32,8 +33,9 @@ cannot take are in `docs/how-it-works.md`; a changed behavior or limit is writte
 ## Commands
 
 ```sh
-flock /tmp/modloader-gradle.lock ./gradlew build   # Java and, through cargo, attach/; runs the Java tests
+flock /tmp/modloader-gradle.lock ./gradlew build   # Java and, through cargo, attach/ and game/native/; runs the Java tests
 (cd attach && cargo test --all-features && cargo clippy --all-features --all-targets)
+(cd game/native && cargo test && cargo clippy --all-targets)
 ```
 
 `agent`'s tests run the built program with the jar beside it (`game/agent/build/dist`) against a stand-in game:
@@ -51,13 +53,15 @@ quilt or forge, another session's game test included.
 
 ## Invariants
 
-- The game loads `Agent` and `Bridge` once and keeps them; everything else under `lib/` is loaded again when
-  `modloader.jar` changes (`Agent.loaderVersion`). A change to either needs a game restart. `Agent`'s request
-  (answer file, jar, the loader's request, one per line; written by `ModLoader::request` in `attach/src/lib.rs`) and
-  `Bridge`'s one method and one field have to stay as an older copy has them.
+- The game loads the native JVMTI agent (`modloader-agent`, extracted from `modloader.jar` at
+  `lib/native/<os>-<arch>/` by `attach/` under a CRC32-keyed temp path) and `Bridge` once and keeps them; everything
+  else under `lib/` is loaded again when `modloader.jar` changes (`AgentState.loader_version`). A change to either
+  needs a game restart. The native request (answer file, jar, the loader's request, one per line; written by
+  `ModLoader::request` in `attach/src/lib.rs`) and `Bridge`'s one method and one field have to stay as an older copy
+  has them. `game/native/` has no Gson; when the loader cannot start, it answers plain text, which the crate reports
+  as `Error::Refused`.
 - The loader's request and answers are JSON: the records at the top of the Java `ModLoader` and the serde types in
-  `attach/src/lib.rs` change together. `Agent` has no Gson; when the loader cannot start, it answers plain text, which
-  the crate reports as `Error::Refused`. A launcher pairs its crate with the newest agent on Maven of the same
+  `attach/src/lib.rs` change together. A launcher pairs its crate with the newest agent on Maven of the same
   major.minor, so within one a request keeps its fields and their meaning and an answer only gains fields; anything
   else is a new minor in both places.
 - One `load` is one request with all its jars, and what `ModLoader.load` does with them is in this order: system
@@ -65,7 +69,9 @@ quilt or forge, another session's game test included.
   what a framework that did not start the game supplies itself (`Framework.bringsIn`), opening the rest,
   `Framework.bringIn` once per such framework, dependencies, one mixin compilation, one task on the game thread.
   That task runs `Mod.startInFramework` of every mod, then `Mod.start` (the `RuntimeMod`s) of every mod, in the
-  order given. `Mod.start` is where a class of a mod first loads, after every `ModFile.start`.
+  order given. `Mod.start` is where a class of a mod first loads, after every `ModFile.start`. A load or unload
+  whose mods have no mixin configs compiles nothing: each compilation's companions stay with what the game still
+  holds of them.
 - A jar `Framework.bringsIn` names has to stay out of `Framework.bringIn`: a Fabric API jar among the mods names
   every module, and `FabricApi.used` would bring all of them. `FabricApi.used` reads the jars it is given and none
   inside them; bundled mods are in the list themselves. A mod the framework brings wins over one of the same id in
@@ -77,15 +83,17 @@ quilt or forge, another session's game test included.
   Prone check that runs, fails the build of main code on a violation. A new package without that file is skipped
   without a word. `jspecify` is `compileOnly`: the game ships it, and the JVM ignores an annotation whose class is
   missing, which keeps `Agent` and `Bridge` loadable anywhere.
-- The crate speaks attach protocol 2 only, which Java 24 brought: the request has no size limit, and on Windows it
-  travels over the pipe, so the thread started in the JVM calls `JVM_EnqueueOperation_v2` directly, at jvm.dll's
-  address there plus the function's offset in a mapping of the same file here. Protocol 1 would need machine code
-  written into the JVM.
-- On Linux `check_handles_quit` reads the process's caught signals first: SIGQUIT ends a process that is no JVM.
-- A game under Flatpak or in a container is in other namespaces. `Namespace` takes the JVM's own process id
-  (`NSpid`) for the socket in the game's `/tmp` (`/proc/<pid>/root/tmp`), and `share` copies what the game does not
-  have at the same path into `.modloader/attach` under its working directory. The Gradle tests do not cover it:
-  run the game in one container and the tool in another started with `--pid=host`.
+- Native loading needs no JVM options and never uses the attach listener. Windows runs `LoadLibraryW` and
+  `ModLoader_Load` on remote threads; Linux x86-64 uses ptrace for `dlopen`, `dlsym` and `pthread_create`; macOS
+  writes a small loader into Mach memory and starts it with `thread_create_running`. The request runs on a new native
+  thread, not the hijacked game thread, and finds the JVM through `JNI_GetCreatedJavaVMs`.
+- OS permissions still apply: Linux's `ptrace_scope=1` allows a parent but not a sibling launcher, macOS's SIP and
+  Hardened Runtime can refuse `task_for_pid` or unsigned executable memory, and Windows AV can flag remote threads.
+  The test game opts into ptrace on Linux because JUnit and the CLI are siblings.
+- A game under Flatpak or in a container is in other namespaces. `Namespace` reaches its files through
+  `/proc/<pid>/root`, and `share` copies what the game does not have at the same path into `.modloader/attach` under
+  its working directory. The Gradle tests do not cover it: run the game in one container and the tool in another
+  started with `--pid=host`.
 - Adapter classes load in every game, also one without their framework. Calls into the framework are fine in methods
   the loader only calls when it is present (`isLoaded`, `start`, `stop`). Code that passes one framework type as
   another (`FMLModContainer` as `ModContainer`) makes the verifier load both, so it lives in a class of its own
@@ -238,6 +246,21 @@ Mixins:
   comes from another framework's language mod (KotlinLangForge on NeoForge) keeps kotlinx's services to its own
   loader, and LiquidBounce found no `Dispatchers.Main` (`Check failed` at its start). Counted as the game's, a
   call inside the mods' Kotlin linked to the game's copy (`AbstractMethodError ... NoReceiver.access$000`).
+- Native libraries and unloading (`Natives`, `game/native/src/refs.rs`, `game/native/src/os.rs`):
+  - `refs.rs` wraps `NewGlobalRef`/`DeleteGlobalRef` via JVMTI `SetJNIFunctionTable` and tags each `ModClassLoader`
+    on a dedicated JVMTI env to release leaked native global refs after `Natives.unloadLibraries` runs `JNI_OnUnload`.
+    LWJGL 3's `ThreadLocalUtil.setupEnvData` clones `JNINativeInterface` on the render thread before attach, so
+    `Jvm.hookCurrentThread()` patches that thread-private copy on the game thread at the start of `ModLoader.start`.
+  - `Natives.unloadLibraries` pins `libcef` (`RTLD_NOLOAD | RTLD_NODELETE` / `GET_MODULE_HANDLE_EX_FLAG_PIN`) before
+    walking `CleanerFactory`'s `activeList` newest-to-oldest (`Cleanable.clean()`) so unmapping Chromium cannot
+    SIGSEGV at process exit.
+  - `SharedClassLoader` hides `META-INF/services/kotlinx.coroutines.internal.MainDispatcherFactory` so `Knot` never
+    inserts a mod's factory into its `SystemDictionary` (which pins the `ModClassLoader` permanently);
+    `Natives.refreshMainDispatcher` installs it via `ModClassLoader` instead. On unload, `Natives.cleanKotlin`
+    removes `kotlin-reflect`'s `ClassValue` entries from non-mod classes via `ClassValue.remove` before calling
+    `CachesKt.clearCaches()`, which otherwise leaves `SoftReference<ConcurrentHashMap>` entries pinned in
+    `Class.classValueMap.cacheArray`.
+  - `LoadedMod.manage` pairs a mod with one it manages so `unload` on either unloads both atomically.
 - Not done yet, fails where it is used rather than at load: default methods of an interface a mixin adds.
 
 ## Agent usage

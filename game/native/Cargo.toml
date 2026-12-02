@@ -1,0 +1,28 @@
+[package]
+name = "modloader-agent"
+version = "0.1.0"
+edition = "2024"
+description = "Native JVMTI agent for ModLoader inside a running Minecraft JVM"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/CCBlueX/ModLoader"
+
+[lib]
+name = "modloader_agent"
+crate-type = ["cdylib"]
+
+[dependencies]
+# Unpacks lib/ from modloader.jar inside the game.
+zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[profile.release]
+strip = true
+
+[target.'cfg(unix)'.dependencies]
+# dlopen and dlclose for inspecting and pinning native libraries.
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+] }

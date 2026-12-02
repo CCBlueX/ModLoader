@@ -2,10 +2,6 @@ package net.ccbluex.modloader.mixin;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.lang.instrument.ClassDefinition;
-import java.lang.instrument.ClassFileTransformer;
-import java.lang.instrument.Instrumentation;
-import java.lang.instrument.UnmodifiableClassException;
 import java.lang.invoke.CallSite;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
@@ -18,19 +14,20 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.ProtectionDomain;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.stream.Stream;
 import net.ccbluex.modloader.Framework;
+import net.ccbluex.modloader.Jvm;
 import net.ccbluex.modloader.bridge.Bridge;
 import org.jspecify.annotations.Nullable;
 
@@ -41,10 +38,10 @@ import org.jspecify.annotations.Nullable;
  *
  * @agent claude-fable-5-2
  * @agent claude-opus-5-5
+ * @agent gemini-4-neon
  */
 public final class MixinManager {
 
-    private final Instrumentation instrumentation;
     private final ClassLoader game = MixinManager.class.getClassLoader().getParent();
     private final URL[] libraries;
     private final Function<String, @Nullable Class<?>> modClasses;
@@ -65,9 +62,8 @@ public final class MixinManager {
      * @param modClasses a class of a loaded mod by name, null when no mod has it
      * @param preMixinClasses a class as the game's framework hands it to the game's Mixin, null when it has none
      */
-    public MixinManager(Instrumentation instrumentation, Path lib, Function<String, @Nullable Class<?>> modClasses,
+    public MixinManager(Path lib, Function<String, @Nullable Class<?>> modClasses,
             Function<String, byte @Nullable []> preMixinClasses) throws IOException, ReflectiveOperationException {
-        this.instrumentation = instrumentation;
         this.modClasses = modClasses;
         this.preMixinClasses = preMixinClasses;
         try (Stream<Path> jars = Files.list(lib)) {
@@ -78,7 +74,7 @@ public final class MixinManager {
             this.libraries = urls.toArray(URL[]::new);
         }
         this.support = new URLClassLoader("modloader-mixin-support", libraries, game);
-        this.linker = new Linker(instrumentation);
+        this.linker = new Linker();
         Bridge.linker = MethodHandles.lookup().bind(linker, "link", MethodType.methodType(CallSite.class,
                 MethodHandles.Lookup.class, String.class, MethodType.class, Object[].class));
     }
@@ -123,26 +119,42 @@ public final class MixinManager {
      *
      * @return what the mixins ask for that had to be left out and was not left out before
      */
-    public synchronized List<String> apply(Compilation compilation)
-            throws ReflectiveOperationException, UnmodifiableClassException {
+    public synchronized List<String> apply(Compilation compilation) throws ReflectiveOperationException {
         if (compilation.redefinitions().isEmpty() && redefined.isEmpty()) {
+            MixinCompiler old = compiler;
             // The compiler tells the classes of the mods from the game's by their jars.
-            compiler = compilation.compiler();
+            compiler = modJars.isEmpty() ? null : compilation.compiler();
+            if (old != compiler) {
+                closeCompiler(old);
+            }
+            if (compiler == null) {
+                closeCompiler(compilation.compiler());
+            }
             return List.of();
         }
         // From here on classes of the mods load, and they have to be rewritten by the compiler that knows these mixins.
         MixinCompiler old = compiler;
         compiler = compilation.compiler();
         try {
-            return apply(compilation.compiler(), compilation.redefinitions());
-        } catch (ReflectiveOperationException | UnmodifiableClassException | RuntimeException | LinkageError e) {
+            List<String> notes = apply(compilation.compiler(), compilation.redefinitions());
+            if (old != compiler) {
+                closeCompiler(old);
+            }
+            if (modJars.isEmpty() && redefined.isEmpty()) {
+                MixinCompiler done = compiler;
+                compiler = null;
+                closeCompiler(done);
+            }
+            return notes;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             compiler = old;
+            closeCompiler(compilation.compiler());
             throw e;
         }
     }
 
     private List<String> apply(MixinCompiler next, Map<String, Redefinition> redefinitions)
-            throws ReflectiveOperationException, UnmodifiableClassException {
+            throws ReflectiveOperationException {
         GeneratedClassLoader generated = new GeneratedClassLoader(next, modClasses, support);
         Linker.Generation previous = linker.generation;
         // The companions in use stay linkable until their classes are redefined.
@@ -150,7 +162,8 @@ public final class MixinManager {
         Map<String, Class<?>> added = new HashMap<>();
         Map<Class<?>, Map<String, MethodHandle>> methods = new HashMap<>();
         Map<Class<?>, List<Class<?>>> interfaces = new HashMap<>();
-        List<ClassDefinition> definitions = new ArrayList<>();
+        List<Class<?>> targetClasses = new ArrayList<>();
+        List<byte[]> targetBytes = new ArrayList<>();
         Map<Class<?>, Method> initializers = new HashMap<>();
         Set<Class<?>> relaxed = new HashSet<>();
         Map<String, MethodHandle> fields = new HashMap<>();
@@ -183,11 +196,13 @@ public final class MixinManager {
             for (String name : redefinition.interfaces()) {
                 register(interfaces, Class.forName(name, false, generated), target);
             }
-            definitions.add(new ClassDefinition(target, redefinition.target()));
+            targetClasses.add(target);
+            targetBytes.add(redefinition.target());
         }
         for (Class<?> reverted : redefined) {
             if (!methods.containsKey(reverted)) {
-                definitions.add(new ClassDefinition(reverted, baselines.get(reverted)));
+                targetClasses.add(reverted);
+                targetBytes.add(Objects.requireNonNull(baselines.get(reverted)));
             }
         }
 
@@ -196,8 +211,8 @@ public final class MixinManager {
         List<String> failed;
         try {
             failed = initialize(initializers, relaxed);
-            instrumentation.redefineClasses(definitions.toArray(ClassDefinition[]::new));
-        } catch (ReflectiveOperationException | UnmodifiableClassException | RuntimeException | LinkageError e) {
+            Jvm.redefineClasses(targetClasses.toArray(Class<?>[]::new), targetBytes.toArray(byte[][]::new));
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             linker.generation = previous;
             throw e;
         }
@@ -374,9 +389,26 @@ public final class MixinManager {
         throw new NoSuchFieldException("the transformer " + transformer.getClass().getName() + " wraps");
     }
 
+    /** Releases the current compiler class loader when no mods remain loaded. */
+    public synchronized void clear() {
+        modJars = List.of();
+        MixinCompiler old = compiler;
+        compiler = null;
+        closeCompiler(old);
+    }
+
+    private static void closeCompiler(@Nullable MixinCompiler old) {
+        if (old != null && old.getClass().getClassLoader() instanceof URLClassLoader loader) {
+            try {
+                loader.close();
+            } catch (IOException _) {
+            }
+        }
+    }
+
     private byte @Nullable [] capture(Class<?> type) {
         // A class of the JDK is what its class file says; retransforming those costs a safepoint each.
-        if (type.getClassLoader() == null || !instrumentation.isModifiableClass(type)) {
+        if (type.getClassLoader() == null || !Jvm.isModifiableClass(type)) {
             try (InputStream in = ClassLoader.getSystemResourceAsStream(type.getName().replace('.', '/') + ".class")) {
                 return in == null ? null : in.readAllBytes();
             } catch (IOException _) {
@@ -384,25 +416,6 @@ public final class MixinManager {
             }
         }
         // The JVM hands a retransforming agent the bytes the class was defined from, load-time mixins included.
-        byte[][] captured = new byte[1][];
-        ClassFileTransformer capture = new ClassFileTransformer() {
-            @Override
-            public byte @Nullable [] transform(@Nullable ClassLoader loader, String name,
-                    @Nullable Class<?> retransformed, @Nullable ProtectionDomain domain, byte[] bytes) {
-                if (retransformed == type) {
-                    captured[0] = bytes;
-                }
-                return null;
-            }
-        };
-        instrumentation.addTransformer(capture, true);
-        try {
-            instrumentation.retransformClasses(type);
-        } catch (UnmodifiableClassException _) {
-            return null;
-        } finally {
-            instrumentation.removeTransformer(capture);
-        }
-        return captured[0];
+        return Jvm.classBytes(type);
     }
 }

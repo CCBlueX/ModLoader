@@ -7,7 +7,7 @@ How to use it is in the [README](../README.md).
 
 ```mermaid
 flowchart LR
-    cli["launcher, or<br/>modloader load a.jar b.jar"] -- attach --> agent
+    cli["launcher, or<br/>modloader load a.jar b.jar"] -- native library --> agent
     subgraph game ["running Minecraft"]
         agent --> loader
         loader -- "is the id loaded?" --> framework["Fabric, Quilt, NeoForge, Forge<br/>or none"]
@@ -45,6 +45,27 @@ if loader.can_see("/data/mymod") {
     // the game has this folder too
 }
 ```
+
+### Native loading and OS permissions
+
+No Java agent or JVM option takes part. On Windows the crate writes the library path into the game and starts a
+remote thread at `LoadLibraryW`, then another at the library's `ModLoader_Load`. On Linux x86-64 it stops a thread
+with ptrace, calls `dlopen` and starts a separate pthread for the request. On macOS a Mach thread created with
+`thread_create_running` starts that native thread. The agent finds the JVM with `JNI_GetCreatedJavaVMs`, attaches the
+thread, and takes a JVMTI environment. HotSpot's attach listener and `-XX:+DisableAttachMechanism` are irrelevant.
+
+This is outside the JVM attach API and the operating system can refuse it. Linux's default `ptrace_scope=1` permits a
+parent to trace its child but not one sibling process to trace another. SIP and the Hardened Runtime on macOS can
+refuse `task_for_pid` or unsigned executable memory. Antivirus software on Windows can flag remote-thread library
+loading. ModLoader does not bypass these controls.
+
+### A Fabric of the game's own
+
+Some clients run Fabric through a layer of their own: the Fabric Loader API and its classes are there, but the loader
+is a subclass of `FabricLoaderImpl` with a mod list of its own, and it refuses `Knot.getClassByteArray` after the
+game started. ModLoader runs such a mod's entrypoints itself and leaves that mod list alone, so the mod is not in it
+and other mods do not find it through `FabricLoader`. The bridge class goes into the game's class loader, which such
+a layer does not delegate to the bootstrap loader.
 
 ## What runs
 
@@ -97,8 +118,9 @@ together with the mod's, as they would have at startup. Unloading the mod puts t
    a static initializer has nothing left to change; it is left out and `load` says so.
 5. An interface a mixin adds is seen by the code of the loaded mods, not by the game: the game's own `instanceof`
    stays false. In the same way an access widener cannot make a class extendable.
-6. A mod that loaded native code, or a mod bundled with it, cannot be unloaded: the JVM keeps the library bound to
-   the mod's class loader until the game exits and loads it into no other.
+6. Some native libraries cannot be initialized a second time in the same process even after their mod unloads:
+   Chromium Embedded Framework (`libcef`) installs process-global state that breaks on unmap, so `libcef` stays
+   pinned in memory and its browser stays off on a later reload until the game exits.
 
 ### Mods outside their framework
 
@@ -109,8 +131,8 @@ list above refuses, are left out and `load` names them. Inside its own framework
 
 ## Unload
 
-`unload` takes the mod's mixins out of the game and closes its class loader, so a rebuilt jar loads again without
-restarting the game. A mod that was started through framework entrypoints and has no `RuntimeMod` stays until the
-game exits: what it registered there cannot be taken back.
-Native code keeps a mod in the game as well, as the last item of
-[the list above](#what-a-running-game-cannot-take-from-a-mod) says.
+`unload` takes the mod's mixins out of the game, clears JVM-wide references (shutdown hooks, thread context class
+loaders, `ThreadLocal`s, `ClassValue` and Kotlin caches, and leaked JNI global references), unloads the mod's native
+libraries, and closes its class loader so a rebuilt jar loads again without restarting the game. A mod that was
+started through framework entrypoints and has no `RuntimeMod` (or managing mod) stays until the game exits: what it
+registered there cannot be taken back.

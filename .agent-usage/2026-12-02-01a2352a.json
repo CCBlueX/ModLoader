@@ -1,0 +1,13 @@
+{
+  "date": "2026-12-02",
+  "change": "feat: attach despite DisableAttachMechanism",
+  "tool": "omp",
+  "models": [
+    {
+      "model": "deepseek-v4.1-flash",
+      "provider": "deepseek",
+      "tokens": { "input": 648114, "cachedInput": 57065984, "cacheWrite": 0, "output": 214529 },
+      "usd": 0.40
+    }
+  ]
+}

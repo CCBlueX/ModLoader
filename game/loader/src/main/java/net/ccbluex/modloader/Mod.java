@@ -2,15 +2,19 @@ package net.ccbluex.modloader;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.ServiceLoader;
 import net.ccbluex.modloader.api.LoadedMod;
 import net.ccbluex.modloader.api.RuntimeMod;
+import org.jspecify.annotations.Nullable;
 
 /**
  * @agent claude-fable-5-2
  * @agent claude-opus-5-5
+ * @agent gemini-4-neon
  */
 final class Mod implements LoadedMod {
 
@@ -18,7 +22,12 @@ final class Mod implements LoadedMod {
     final ModClassLoader classLoader;
     /** The mods that came in this one's jar and go with it. */
     final List<Mod> bundled = new ArrayList<>();
+    /** Mods paired via {@link #manage(String)} that unload atomically with this mod. */
+    final List<Mod> managed = new ArrayList<>();
+    /** Temporary nested jars extracted for this mod, deleted on close. */
+    final List<Path> extracted = new ArrayList<>();
     private final ModLoader loader;
+    private @Nullable Mod manager;
     private List<RuntimeMod> entrypoints = List.of();
     private boolean isStartedByFramework;
     private boolean isUnloaded;
@@ -32,6 +41,20 @@ final class Mod implements LoadedMod {
     @Override
     public String id() {
         return file.id;
+    }
+
+    @Override
+    public void manage(String id) {
+        Mod target = loader.mod(id);
+        if (target != null && target != this && !managed.contains(target)) {
+            managed.add(target);
+            target.manager = this;
+        }
+    }
+
+    /** The managing mod when another mod owns this one's lifecycle, else this mod. */
+    Mod root() {
+        return manager != null && !manager.isUnloaded ? manager.root() : this;
     }
 
     /**
@@ -75,37 +98,35 @@ final class Mod implements LoadedMod {
         entrypoints.forEach(entrypoint -> entrypoint.load(this));
     }
 
-    /** What a framework entrypoint registered with the game stays there, so only a RuntimeMod can undo it. */
+    /** What a framework entrypoint registered with the game stays there, so only a RuntimeMod (or its manager) can undo it. */
     boolean canUnload() {
-        return (!isStartedByFramework || !entrypoints.isEmpty()) && bundled.stream().allMatch(Mod::canUnload);
-    }
-
-    /** This mod and every mod bundled with it, at any depth. */
-    List<Mod> withBundled() {
-        List<Mod> all = new ArrayList<>(List.of(this));
-        bundled.forEach(mod -> all.addAll(mod.withBundled()));
-        return all;
+        return (!isStartedByFramework || !entrypoints.isEmpty() || manager != null)
+                && managed.stream().allMatch(Mod::canUnload)
+                && bundled.stream().allMatch(Mod::canUnload);
     }
 
     @Override
     public void unload() {
-        if (!isUnloaded) {
-            loader.checkUnload(this);
+        Mod top = root();
+        if (!top.isUnloaded) {
+            loader.checkUnload(top);
         }
         List<Mod> going = new ArrayList<>();
-        collect(going);
-        // Before the mods leave the loader: their unload may still load classes from the mods bundled with them.
+        top.collect(going);
+        if (going.isEmpty()) {
+            return;
+        }
+        // Before the mods leave the loader: their unload may still load classes from managed and bundled mods.
         going.forEach(mod -> mod.entrypoints.forEach(RuntimeMod::unload));
-        loader.remove(this);
-        loader.applyMixins();
-        going.forEach(Mod::close);
+        loader.finishUnload(going);
     }
 
-    /** This mod and the ones bundled with it, once; a RuntimeMod may call {@link #unload} from its own. */
+    /** This mod, the mods it manages, and the ones bundled with them, once. */
     private void collect(List<Mod> going) {
         if (!isUnloaded) {
             isUnloaded = true;
             going.add(this);
+            managed.forEach(mod -> mod.collect(going));
             bundled.forEach(mod -> mod.collect(going));
         }
     }
@@ -114,10 +135,25 @@ final class Mod implements LoadedMod {
         if (file.framework.isPresent()) {
             file.stop();
         }
+        Jvm.unregisterNatives(classLoader);
+        Natives.unloadLibraries(classLoader);
+        Jvm.releaseGlobalRefs(classLoader);
         try {
             classLoader.close();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
+        } finally {
+            entrypoints = List.of();
+            bundled.clear();
+            managed.clear();
+            manager = null;
+            for (Path temp : extracted) {
+                try {
+                    Files.deleteIfExists(temp);
+                } catch (IOException _) {
+                }
+            }
+            extracted.clear();
         }
     }
 }

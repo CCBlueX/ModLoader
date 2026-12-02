@@ -34,20 +34,47 @@ dependencies {
     testCompileOnly(libs.jspecify)
 }
 
+val nativeOs = System.getProperty("os.name").lowercase().let {
+    when {
+        it.contains("win") -> "windows"
+        it.contains("mac") || it.contains("darwin") -> "macos"
+        else -> "linux"
+    }
+}
+val nativeArch = System.getProperty("os.arch").lowercase().let {
+    when (it) {
+        "amd64", "x86_64" -> "x86_64"
+        "arm64", "aarch64" -> "aarch64"
+        else -> it
+    }
+}
+val nativeLibsDir = providers.gradleProperty("nativeLibsDir")
+
+val nativeAgent = tasks.register<Exec>("nativeAgent") {
+    workingDir = rootProject.file("game/native")
+    commandLine("cargo", "build", "--release", "--locked")
+}
+
 tasks.jar {
     archiveBaseName = "modloader"
     archiveVersion = ""
     manifest {
         attributes(
-            "Agent-Class" to "net.ccbluex.modloader.agent.Agent",
-            "Can-Redefine-Classes" to true,
-            "Can-Retransform-Classes" to true,
             "Implementation-Version" to project.version,
         )
     }
     from(boot) { into("lib/boot") }
     from(runtime) { into("lib/runtime") }
     from(mixin) { into("lib/mixin") }
+    if (nativeLibsDir.isPresent) {
+        from(rootProject.file(nativeLibsDir.get())) { into("lib/native") }
+    } else {
+        dependsOn(nativeAgent)
+        from(rootProject.file("game/native/target/release")) {
+            include("libmodloader_agent.so", "libmodloader_agent.dylib", "modloader_agent.dll")
+            into("lib/native/$nativeOs-$nativeArch")
+        }
+    }
 }
 
 publishing {

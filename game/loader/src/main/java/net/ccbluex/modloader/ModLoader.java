@@ -2,9 +2,6 @@ package net.ccbluex.modloader;
 
 import com.google.gson.Gson;
 import java.io.IOException;
-import java.lang.instrument.Instrumentation;
-import java.lang.instrument.UnmodifiableClassException;
-import java.lang.invoke.MethodHandles;
 import java.net.URL;
 import java.nio.file.FileSystem;
 import java.nio.file.FileSystems;
@@ -37,6 +34,7 @@ import org.jspecify.annotations.Nullable;
  *
  * @agent claude-fable-5-2
  * @agent claude-opus-5-5
+ * @agent gemini-4-neon
  */
 public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
 
@@ -96,16 +94,18 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
     private final List<Framework> frameworks = ServiceLoader.load(Framework.class, ModLoader.class.getClassLoader())
             .stream().map(ServiceLoader.Provider::get).sorted(Comparator.comparing(Framework::name)).toList();
     private final Map<String, Mod> mods = new ConcurrentHashMap<>();
-    private final Instrumentation instrumentation;
     private final MixinManager mixins;
 
-    public ModLoader(Instrumentation instrumentation, Path lib) throws IOException, ReflectiveOperationException {
-        this.instrumentation = instrumentation;
-        this.mixins = new MixinManager(instrumentation, lib.resolve("mixin"), this::findModClass, this::preMixinClass);
-        // Which native libraries a class loader holds, which the JDK keeps to itself.
+    public ModLoader(Path lib) throws IOException, ReflectiveOperationException {
+        this.mixins = new MixinManager(lib.resolve("mixin"), this::findModClass, this::preMixinClass);
+        // Native library lists, Cleaners and shutdown hooks live in internal java.base packages.
+        Module base = Object.class.getModule();
         Module own = ModLoader.class.getModule();
-        instrumentation.redefineModule(Object.class.getModule(), Set.of(), Map.of(),
-                Map.of("java.lang", Set.of(own), "jdk.internal.loader", Set.of(own)), Set.of(), Map.of());
+        Jvm.openModule(base, "java.lang", own);
+        Jvm.openModule(base, "java.util.concurrent", own);
+        Jvm.openModule(base, "jdk.internal.loader", own);
+        Jvm.openModule(base, "jdk.internal.ref", own);
+        Jvm.exportModule(base, "jdk.internal.misc", own);
         for (Framework framework : frameworks) {
             if (framework.isPresent()) {
                 framework.share(parent -> new SharedClassLoader(parent, mods.values()));
@@ -139,7 +139,8 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
     @Override
     public void close() {
         for (Mod mod : List.copyOf(mods.values())) {
-            if (mods.values().stream().noneMatch(other -> other.bundled.contains(mod))) {
+            if (mods.values().stream()
+                    .noneMatch(other -> other.bundled.contains(mod) || other.managed.contains(mod))) {
                 try {
                     unload(mod.id());
                 } catch (RuntimeException e) {
@@ -196,7 +197,7 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
                     mod.file.register(mod.classLoader);
                 }
             }
-            MixinManager.Compilation compilation = compileMixins(mods.values());
+            MixinManager.Compilation compilation = hasMixins(loaded) ? compileMixins(mods.values()) : null;
             runOnGameThread(() -> {
                 loading.close();
                 start(loaded, compilation, notes);
@@ -242,8 +243,11 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
      * On the game thread. As at the game's start, nothing of the mods runs before they have started, and every mod
      * has run its framework entrypoints before the first RuntimeMod.
      */
-    private void start(List<Mod> loaded, MixinManager.Compilation compilation, List<String> notes) {
-        applyMixins(compilation).forEach(skipped -> notes.add("left out: " + skipped));
+    private void start(List<Mod> loaded, MixinManager.@Nullable Compilation compilation, List<String> notes) {
+        Jvm.hookCurrentThread();
+        if (compilation != null) {
+            applyMixins(compilation).forEach(skipped -> notes.add("left out: " + skipped));
+        }
         Thread thread = Thread.currentThread();
         ClassLoader context = thread.getContextClassLoader();
         try {
@@ -251,6 +255,10 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
                 // Libraries look their services up through the thread's class loader, which is the game's.
                 thread.setContextClassLoader(mod.classLoader);
                 mod.startInFramework().forEach(skipped -> notes.add("left out: " + skipped));
+            }
+            for (Mod mod : loaded) {
+                thread.setContextClassLoader(mod.classLoader);
+                Natives.refreshMainDispatcher(mod.classLoader);
             }
             for (Mod mod : loaded) {
                 thread.setContextClassLoader(mod.classLoader);
@@ -289,9 +297,14 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
             ModFile nestedFile = read(nested);
             if (nestedFile == null) {
                 mod.classLoader.add(nested.toUri().toURL());
+                mod.extracted.add(nested);
             } else if (!isLoaded(nestedFile.id)
                     && loaded.stream().noneMatch(other -> other.id().equals(nestedFile.id))) {
-                mod.bundled.add(open(nestedFile, loaded));
+                Mod child = open(nestedFile, loaded);
+                child.extracted.add(nested);
+                mod.bundled.add(child);
+            } else {
+                Files.deleteIfExists(nested);
             }
         }
         return mod;
@@ -304,8 +317,7 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
     private void bringIn(Framework framework, List<Mod> loaded, List<String> notes) throws IOException {
         boolean wasPresent = framework.isPresent();
         List<Path> jars = framework.bringIn(
-                loaded.stream().map(mod -> mod.file).filter(file -> file.framework == framework).toList(),
-                instrumentation);
+                loaded.stream().map(mod -> mod.file).filter(file -> file.framework == framework).toList());
         if (jars == null) {
             return;
         }
@@ -335,18 +347,53 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
         if (mod == null) {
             throw new IllegalArgumentException("not loaded by ModLoader");
         }
-        checkUnload(mod);
-        runOnGameThread(mod::unload);
+        checkUnload(mod.root());
         Framework framework = mod.file.framework;
+        Runnable task = mod::unload;
+        mod = null;
+        runOnGameThread(task);
+        task = null;
+        Jvm.forceGc();
         return new Unloaded(framework.isPresent() && !framework.hasStartedGame()
                 ? List.of(framework.name() + " and the mods that came with it stay until the game exits") : List.of());
     }
 
-    /** Takes the mod and the mods bundled in it out of the list. */
-    void remove(Mod mod) {
-        if (mods.remove(mod.id(), mod)) {
-            mod.bundled.forEach(this::remove);
+    @Nullable Mod mod(String id) {
+        return mods.get(id);
+    }
+
+    /** Runs on the game thread after every {@code RuntimeMod.unload()} returns. */
+    void finishUnload(List<Mod> going) {
+        going.forEach(mod -> mods.remove(mod.id(), mod));
+        if (hasMixins(going)) {
+            applyMixins();
+        } else if (mods.isEmpty()) {
+            mixins.clear();
         }
+        Set<ClassLoader> loaders = new HashSet<>(going.size());
+        for (Mod mod : going) {
+            loaders.add(mod.classLoader);
+        }
+        Natives.removeShutdownHooks(loaders);
+        Natives.cleanThreads(loaders, ModLoader.class.getClassLoader().getParent());
+        Natives.cleanExecutors(loaders);
+        Natives.cleanKotlin(loaders);
+        // Drain pending finalizers (e.g. JCEF CefFrame_N/CefRequest_N) while their native libraries are still loaded.
+        runFinalization();
+        // Reverse order so bundled/managed mods unload before the mod that brought them in.
+        for (int i = going.size() - 1; i >= 0; i--) {
+            going.get(i).close();
+        }
+        loaders.clear();
+        going.clear();
+        // Run finalizers of any objects freed by releaseGlobalRefs so their ClassLoader can collect on the next GC.
+        runFinalization();
+    }
+
+    @SuppressWarnings("removal")
+    private static void runFinalization() {
+        System.gc();
+        System.runFinalization();
     }
 
     /** Throws when the mod cannot go: before anything of it runs its unload, which could not be undone. */
@@ -354,31 +401,6 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
         if (!mod.canUnload()) {
             throw new IllegalStateException("what its " + mod.file.framework.name()
                     + " entrypoints registered cannot be undone; restart the game");
-        }
-        for (Mod each : mod.withBundled()) {
-            List<String> libraries = nativeLibraries(each.classLoader);
-            if (!libraries.isEmpty()) {
-                // The JVM binds a native library to its class loader until the game exits, and loads it into no other.
-                throw new IllegalStateException(each.id() + " loaded native code ("
-                        + Path.of(libraries.getFirst()).getFileName()
-                        + "), which stays until the game exits; restart the game to load it again");
-            }
-        }
-    }
-
-    /** The paths of the native libraries loaded through this class loader. */
-    @SuppressWarnings("unchecked")
-    private static List<String> nativeLibraries(ClassLoader loader) {
-        try {
-            // Reflection hides every field of ClassLoader; a lookup does not.
-            Class<?> type = Class.forName("jdk.internal.loader.NativeLibraries");
-            Object libraries = MethodHandles.privateLookupIn(ClassLoader.class, MethodHandles.lookup())
-                    .findGetter(ClassLoader.class, "libraries", type).invoke(loader);
-            Object loaded = MethodHandles.privateLookupIn(type, MethodHandles.lookup())
-                    .findGetter(type, "libraries", Map.class).invoke(libraries);
-            return List.copyOf(((Map<String, ?>) loaded).keySet());
-        } catch (Throwable e) {
-            throw new IllegalStateException("cannot read which native libraries a mod loaded", e);
         }
     }
 
@@ -389,6 +411,10 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
      */
     List<String> applyMixins() {
         return applyMixins(compileMixins(mods.values()));
+    }
+
+    static boolean hasMixins(List<Mod> mods) {
+        return mods.stream().anyMatch(mod -> !mod.file.mixinConfigs().isEmpty());
     }
 
     private MixinManager.Compilation compileMixins(Collection<Mod> wanted) {
@@ -412,7 +438,7 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
     private List<String> applyMixins(MixinManager.Compilation compilation) {
         try {
             return mixins.apply(compilation);
-        } catch (ReflectiveOperationException | UnmodifiableClassException e) {
+        } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
         }
     }

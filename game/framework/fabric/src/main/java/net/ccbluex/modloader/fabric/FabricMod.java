@@ -23,6 +23,8 @@ import org.jspecify.annotations.Nullable;
 /**
  * @agent claude-fable-5-2
  * @agent claude-opus-5-5
+ * @agent deepseek-v4.1-flash
+ * @agent gemini-4-neon
  */
 final class FabricMod extends ModFile {
 
@@ -80,6 +82,9 @@ final class FabricMod extends ModFile {
 
     @Override
     public void register(ModClassLoader loader) throws ReflectiveOperationException, IOException {
+        if (Fabric.isOwnLayer()) {
+            return;
+        }
         if (!Fabric.isBroughtIn()) {
             jars = loader.getURLs();
             Knot.show(jars, true);
@@ -89,7 +94,9 @@ final class FabricMod extends ModFile {
 
     @Override
     public void stop() {
-        ModContainers.remove(id);
+        if (!Fabric.isOwnLayer()) {
+            ModContainers.remove(id);
+        }
         if (jars != null) {
             Knot.show(jars, false);
         }
@@ -101,12 +108,12 @@ final class FabricMod extends ModFile {
     @Override
     public void start(ModClassLoader loader) {
         List<RuntimeException> failures = new ArrayList<>();
-        run("main", ModInitializer.class, ModInitializer::onInitialize, failures);
+        run("main", ModInitializer.class, ModInitializer::onInitialize, loader, failures);
         if (FabricLoader.getInstance().getEnvironmentType() == EnvType.CLIENT) {
-            run("client", ClientModInitializer.class, ClientModInitializer::onInitializeClient, failures);
+            run("client", ClientModInitializer.class, ClientModInitializer::onInitializeClient, loader, failures);
         } else {
             run("server", DedicatedServerModInitializer.class, DedicatedServerModInitializer::onInitializeServer,
-                    failures);
+                    loader, failures);
         }
         if (!failures.isEmpty()) {
             failures.subList(1, failures.size()).forEach(failures.getFirst()::addSuppressed);
@@ -115,7 +122,12 @@ final class FabricMod extends ModFile {
     }
 
     /** Through Fabric Loader, which keeps the instance other mods get for the same entrypoint. */
-    private <T> void run(String key, Class<T> type, Consumer<T> call, List<RuntimeException> failures) {
+    private <T> void run(String key, Class<T> type, Consumer<T> call, ModClassLoader loader,
+            List<RuntimeException> failures) {
+        if (Fabric.isOwnLayer()) {
+            runOwn(key, type, call, loader, failures);
+            return;
+        }
         for (EntrypointContainer<T> entrypoint : FabricLoader.getInstance().getEntrypointContainers(key, type)) {
             if (!entrypoint.getProvider().getMetadata().getId().equals(id)) {
                 continue;
@@ -125,6 +137,35 @@ final class FabricMod extends ModFile {
             } catch (RuntimeException | LinkageError e) {
                 failures.add(new IllegalStateException("the " + key + " entrypoint " + entrypoint.getDefinition()
                         + " of " + id + ", which fails: " + e, e));
+            }
+        }
+    }
+
+    /** Runs the entrypoints the mod declares, for a Fabric that does not hand out its own. */
+    private <T> void runOwn(String key, Class<T> type, Consumer<T> call, ModClassLoader loader,
+            List<RuntimeException> failures) {
+        JsonObject entrypoints = json.has("entrypoints") ? json.getAsJsonObject("entrypoints") : new JsonObject();
+        for (JsonElement element : array(entrypoints, key)) {
+            String value;
+            String adapter;
+            if (element.isJsonPrimitive()) {
+                value = element.getAsString();
+                adapter = "default";
+            } else {
+                JsonObject entry = element.getAsJsonObject();
+                value = entry.get("value").getAsString();
+                adapter = entry.has("adapter") ? entry.get("adapter").getAsString() : "default";
+            }
+            if (!adapter.equals("default") && !adapter.equals("kotlin")) {
+                failures.add(new IllegalStateException("the " + key + " entrypoint " + value + " of " + id
+                        + " needs Fabric's " + adapter + " adapter, which the game's Fabric does not hand out"));
+                continue;
+            }
+            try {
+                call.accept(new ClassLoaderAdapter(loader, adapter.equals("kotlin")).entrypoint(value, type));
+            } catch (Exception | LinkageError e) {
+                failures.add(new IllegalStateException(
+                        "the " + key + " entrypoint " + value + " of " + id + ", which fails: " + e, e));
             }
         }
     }

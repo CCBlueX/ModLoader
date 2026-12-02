@@ -5,7 +5,6 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.io.UncheckedIOException;
-import java.lang.instrument.Instrumentation;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -17,14 +16,18 @@ import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import net.ccbluex.modloader.Framework;
 import net.ccbluex.modloader.Instance;
+import net.ccbluex.modloader.Jvm;
 import net.ccbluex.modloader.ModFile;
 import net.fabricmc.loader.api.FabricLoader;
+import net.fabricmc.loader.impl.FabricLoaderImpl;
 import net.fabricmc.loader.impl.launch.FabricLauncherBase;
 import org.jspecify.annotations.Nullable;
 
 /**
  * @agent claude-fable-5-2
  * @agent claude-opus-5-5
+ * @agent gemini-4-neon
+ * @agent deepseek-v4.1-flash
  */
 public final class Fabric implements Framework {
 
@@ -56,7 +59,7 @@ public final class Fabric implements Framework {
      */
     @Override
     public byte @Nullable [] preMixinClass(String name) {
-        if (isBroughtIn()) {
+        if (isBroughtIn() || isOwnLayer()) {
             return null;
         }
         try {
@@ -85,7 +88,7 @@ public final class Fabric implements Framework {
      * starts it, and returns Fabric Language Kotlin when a mod depends on it and the Fabric API modules the mods use.
      */
     @Override
-    public @Nullable List<Path> bringIn(List<ModFile> mods, Instrumentation instrumentation) throws IOException {
+    public @Nullable List<Path> bringIn(List<ModFile> mods) throws IOException {
         Set<String> needed = new HashSet<>();
         mods.forEach(mod -> needed.addAll(mod.dependencies()));
         boolean hasFabricDependency = needed.stream().anyMatch(this::bringsIn);
@@ -113,7 +116,7 @@ public final class Fabric implements Framework {
                     .used(mods.stream().map(mod -> mod.path).toList(), needed));
             // Fabric Loader comes in once; the next mods, or the same after a failed load, still need their modules.
             if (!isPresent()) {
-                appendToClassPath(loader, instrumentation);
+                appendToClassPath(loader);
                 RunningInstance.start(loader.getFirst(), version, directory);
             }
             if (needed.contains("fabric-api") && !isLoaded("fabric-api")) {
@@ -126,12 +129,15 @@ public final class Fabric implements Framework {
     }
 
     /** Puts Fabric Loader, the first of the jars, and the libraries the game lacks on its class path for good. */
-    private void appendToClassPath(List<Path> loader, Instrumentation instrumentation) throws IOException {
+    private void appendToClassPath(List<Path> loader) throws IOException {
         for (Path jar : loader) {
-            JarFile file = new JarFile(jar.toFile());
-            // A library the game has already, such as the Mixin of NeoForge, stays the game's.
-            if (jar == loader.getFirst() || !hasClassOf(file)) {
-                instrumentation.appendToSystemClassLoaderSearch(file);
+            boolean add;
+            try (JarFile file = new JarFile(jar.toFile())) {
+                // A library the game has already, such as the Mixin of NeoForge, stays the game's.
+                add = jar == loader.getFirst() || !hasClassOf(file);
+            }
+            if (add) {
+                Jvm.appendToSystemClassLoaderSearch(jar.toString());
             }
         }
         if (!isPresent()) {
@@ -158,6 +164,15 @@ public final class Fabric implements Framework {
                 .map(name -> name.substring(0, name.length() - ".class".length()).replace('/', '.'))
                 .map(Framework::hasClass)
                 .orElse(true);
+    }
+
+    /**
+     * Whether the game runs Fabric through a layer of its own: the Fabric Loader API is there, but its mod list and
+     * its pre-mixin class bytes are not.
+     */
+    static boolean isOwnLayer() {
+        return !Framework.hasClass("org.quiltmc.loader.api.QuiltLoader")
+                && FabricLoader.getInstance().getClass() != FabricLoaderImpl.class;
     }
 
     /** Whether ModLoader started Fabric Loader in this game, rather than Knot at the game's start. */

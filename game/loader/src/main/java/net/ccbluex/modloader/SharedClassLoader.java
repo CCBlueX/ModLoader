@@ -16,8 +16,14 @@ import org.jspecify.annotations.Nullable;
  * is one copy of it, and the mods' class loaders are never asked to delegate back.
  *
  * @agent claude-opus-5-5
+ * @agent gemini-4-neon
  */
 public final class SharedClassLoader extends ClassLoader {
+
+    // MainDispatcherLoader in the game's loader loads providers via ServiceLoader; exposing mod factories here
+    // would pin the mod's ClassLoader permanently in Knot's SystemDictionary. Natives.refreshMainDispatcher loads them instead.
+    private static final String MAIN_DISPATCHER_SERVICE =
+            "META-INF/services/kotlinx.coroutines.internal.MainDispatcherFactory";
 
     static {
         registerAsParallelCapable();
@@ -51,7 +57,7 @@ public final class SharedClassLoader extends ClassLoader {
 
     @Override
     protected @Nullable URL findResource(String name) {
-        if (MOD_LOOKUP.isBound()) {
+        if (MOD_LOOKUP.isBound() || name.equals(MAIN_DISPATCHER_SERVICE)) {
             return null;
         }
         for (Mod mod : mods) {
@@ -66,7 +72,7 @@ public final class SharedClassLoader extends ClassLoader {
     @Override
     protected Enumeration<URL> findResources(String name) throws IOException {
         List<URL> found = new ArrayList<>();
-        if (!MOD_LOOKUP.isBound()) {
+        if (!MOD_LOOKUP.isBound() && !name.equals(MAIN_DISPATCHER_SERVICE)) {
             for (Mod mod : mods) {
                 found.addAll(Collections.list(mod.classLoader.findResources(name)));
             }

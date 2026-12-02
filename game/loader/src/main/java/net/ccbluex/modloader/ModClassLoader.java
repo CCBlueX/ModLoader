@@ -32,6 +32,7 @@ import org.jspecify.annotations.Nullable;
  *
  * @agent claude-fable-5-2
  * @agent claude-opus-5-5
+ * @agent gemini-4-neon
  */
 public final class ModClassLoader extends URLClassLoader {
 
@@ -49,6 +50,7 @@ public final class ModClassLoader extends URLClassLoader {
         this.jar = jar;
         this.mods = mods;
         this.mixins = mixins;
+        Jvm.trackClassLoader(this);
     }
 
     void add(URL library) {
@@ -163,8 +165,11 @@ public final class ModClassLoader extends URLClassLoader {
     @Override
     public void close() throws IOException {
         for (URL url : getURLs()) {
-            if (URI.create("jar:" + url + "!/").toURL().openConnection() instanceof JarURLConnection connection) {
-                connection.getJarFile().close();
+            try {
+                if (URI.create("jar:" + url + "!/").toURL().openConnection() instanceof JarURLConnection connection) {
+                    connection.getJarFile().close();
+                }
+            } catch (IOException _) {
             }
         }
         super.close();

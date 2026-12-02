@@ -26,10 +26,15 @@ sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 # The file the game writes its answer to.
 tempfile = "3"
 thiserror = "2"
+# Extracts the native JVMTI agent for this platform from modloader.jar.
+zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(unix)'.dependencies]
-# kill, geteuid and macOS's confstr.
+# ptrace and dlsym, and macOS's Mach types.
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+object = { version = "0.41", default-features = false, features = ["read_core", "elf", "std"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

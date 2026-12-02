@@ -1,0 +1,13 @@
+{
+  "date": "2026-12-02",
+  "change": "feat: native mod loading",
+  "tool": "omp",
+  "models": [
+    {
+      "model": "kimi-k3.1-pro",
+      "provider": "opencode-go",
+      "tokens": { "input": 34352, "cachedInput": 12666880, "cacheWrite": 0, "output": 6887 },
+      "usd": 2.67
+    }
+  ]
+}

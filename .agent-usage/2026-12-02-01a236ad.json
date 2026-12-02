@@ -1,0 +1,19 @@
+{
+  "date": "2026-12-02",
+  "change": "feat: native mod loading",
+  "tool": "omp",
+  "models": [
+    {
+      "model": "claude-opus-5-5",
+      "provider": "anthropic",
+      "tokens": { "input": 1268, "cachedInput": 8339426, "cacheWrite": 176985, "output": 46920 },
+      "usd": 4.03
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "provider": "deepseek",
+      "tokens": { "input": 210565, "cachedInput": 1059584, "cacheWrite": 0, "output": 9504 },
+      "usd": 0.04
+    }
+  ]
+}

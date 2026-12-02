@@ -5,11 +5,13 @@ import java.net.URISyntaxException;
 import java.net.URL;
 import java.nio.file.Path;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 import net.ccbluex.modloader.SharedClassLoader;
 import net.fabricmc.loader.impl.launch.FabricLauncherBase;
 import net.fabricmc.loader.impl.util.LoaderUtil;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Fabric's class loader. It asks its parent for what the game and its mods lack, and takes a class from the parent
@@ -17,6 +19,8 @@ import net.fabricmc.loader.impl.util.LoaderUtil;
  * through its private members.
  *
  * @agent claude-opus-5-5
+ * @agent gemini-4-neon
+ * @agent deepseek-v4.1-flash
  */
 final class Knot {
 
@@ -26,7 +30,10 @@ final class Knot {
     static void share(UnaryOperator<ClassLoader> parent) {
         try {
             ClassLoader knot = FabricLauncherBase.getLauncher().getTargetClassLoader();
-            Object delegate = field(knot, "delegate").get(knot);
+            Object delegate = delegate(knot);
+            if (delegate == null) {
+                return;
+            }
             Field original = field(knot, "originalLoader");
             ClassLoader current = (ClassLoader) original.get(knot);
             // A stand-in of an earlier loader goes; its parent is Knot's own.
@@ -45,7 +52,10 @@ final class Knot {
     static void show(URL[] jars, boolean isShown) {
         try {
             ClassLoader knot = FabricLauncherBase.getLauncher().getTargetClassLoader();
-            Object delegate = field(knot, "delegate").get(knot);
+            Object delegate = delegate(knot);
+            if (delegate == null) {
+                return;
+            }
             Field sources = field(delegate, "validParentCodeSources");
             @SuppressWarnings("unchecked")
             Set<Path> current = (Set<Path>) sources.get(delegate);
@@ -64,8 +74,29 @@ final class Knot {
                 }
             }
             sources.set(delegate, changed);
+            if (!isShown) {
+                try {
+                    if (field(delegate, "metadataCache").get(delegate) instanceof Map<?, ?> cache) {
+                        for (URL jar : jars) {
+                            cache.remove(LoaderUtil.normalizeExistingPath(Path.of(jar.toURI())));
+                        }
+                    }
+                } catch (NoSuchFieldException _) {
+                }
+            }
         } catch (ReflectiveOperationException | URISyntaxException e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    private static @Nullable Object delegate(@Nullable ClassLoader knot) throws IllegalAccessException {
+        if (knot == null) {
+            return null;
+        }
+        try {
+            return field(knot, "delegate").get(knot);
+        } catch (NoSuchFieldException _) {
+            return null;
         }
     }
 

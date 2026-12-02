@@ -1,0 +1,13 @@
+{
+  "date": "2026-12-02",
+  "change": "feat: native mod unload",
+  "tool": "antigravity",
+  "models": [
+    {
+      "model": "gemini-4-neon",
+      "provider": "google",
+      "tokens": { "input": 3293603, "cachedInput": 107591488, "cacheWrite": 0, "output": 576152 },
+      "usd": 34.66
+    }
+  ]
+}

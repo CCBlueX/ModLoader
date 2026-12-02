@@ -19,17 +19,23 @@
 //! ```
 
 mod attach;
+mod inject;
 mod namespace;
 
 use std::collections::HashMap;
+use std::env::consts::{ARCH, DLL_PREFIX, DLL_SUFFIX, OS};
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, copy};
 use std::path::{Path, PathBuf};
-use std::{fmt, fs, io};
+use std::{env, fmt};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, from_str, json};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use tempfile::NamedTempFile;
 use thiserror::Error;
+use zip::ZipArchive;
 
 use crate::namespace::Namespace;
 
@@ -49,13 +55,29 @@ pub enum Error {
     Refused(String),
 }
 
-/// The loader inside one running instance, on Java 24 or later.
+/// How a request reaches the game's JVM.
+///
+/// @agent deepseek-v4.1-flash
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Transport {
+    /// HotSpot's attach listener only.
+    Attach,
+    /// HotSpot's attach listener, with native loading where it cannot be reached.
+    AttachOrInject,
+    /// Native loading only.
+    Inject,
+}
+
+/// The loader inside one running instance, on Java 25 or later.
 ///
 /// @agent claude-fable-5-2
+/// @agent gemini-4-neon
+/// @agent kimi-k3.1-pro
 #[derive(Debug, Clone)]
 pub struct ModLoader {
     pid: u32,
     agent: PathBuf,
+    transport: Transport,
 }
 
 /// The instance a [`ModLoader`] talks to.
@@ -98,11 +120,33 @@ pub struct Mod {
 }
 
 impl ModLoader {
-    /// `agent` is `modloader.jar`, which the game's JVM loads on the first request and keeps.
+    /// `agent` is `modloader.jar`, which the game's JVM loads on the first request and keeps. Uses HotSpot attach.
+    ///
+    /// @agent kimi-k3.1-pro
     pub fn new(pid: u32, agent: impl Into<PathBuf>) -> Self {
         Self {
             pid,
             agent: agent.into(),
+            transport: Transport::Attach,
+        }
+    }
+
+    /// Falls back to OS-native library loading when HotSpot attach fails.
+    ///
+    /// @agent kimi-k3.1-pro
+    pub fn with_injection(mut self) -> Self {
+        self.transport = Transport::AttachOrInject;
+        self
+    }
+
+    /// Loads through OS-native library injection, without the attach listener.
+    ///
+    /// @agent deepseek-v4.1-flash
+    pub fn injecting(pid: u32, agent: impl Into<PathBuf>) -> Self {
+        Self {
+            pid,
+            agent: agent.into(),
+            transport: Transport::Inject,
         }
     }
 
@@ -148,15 +192,65 @@ impl ModLoader {
         Ok(loaded.mods)
     }
 
+    /// @agent kimi-k3.1-pro
+    /// @agent deepseek-v4.1-flash
     fn request<T: DeserializeOwned>(&self, request: Value) -> Result<T, Error> {
         let game = Namespace::of(self.pid);
         let (answer, answer_in_game) = game.exchange()?;
-        let agent = game.share(&self.agent)?;
-        let agent = utf8(&agent)?;
-        // Read by Agent.agentmain: where the answer goes, its own jar, then the loader's request.
-        let options = format!("{}\n{agent}\n{request}", utf8(&answer_in_game)?);
-        attach::load_agent(&game, agent, &options)?;
-        parse(&fs::read_to_string(&answer)?)
+        let native = extract_native_agent(&self.agent)?;
+        let native = game.share(&native)?;
+        let jar = game.share(&self.agent)?;
+        // Read by Agent_OnAttach or ModLoader_Load: answer file, modloader.jar, then the JSON request.
+        let options = format!("{}\n{}\n{request}", utf8(&answer_in_game)?, utf8(&jar)?);
+        fs::remove_file(&answer)?;
+        if self.transport != Transport::Inject {
+            match attach::load_native_agent(&game, utf8(&native)?, &options) {
+                Ok(()) => return parse(&fs::read_to_string(&answer)?),
+                Err(error) if self.transport == Transport::Attach => return Err(error.into()),
+                Err(_) => {}
+            }
+        }
+        // The failed attach wrote no answer; only one from an earlier request may linger.
+        let _ = fs::remove_file(&answer);
+        parse(&inject::load_native_agent(&game, utf8(&native)?, &options, &answer)?)
+    }
+}
+
+/// Extracts the host platform's native JVMTI agent from `modloader.jar` to a CRC-named temp file so the JVM
+/// reuses one loaded copy across requests and an already-mapped file is never overwritten in place.
+///
+/// @agent gemini-4-neon
+fn extract_native_agent(jar: &Path) -> io::Result<PathBuf> {
+    let file = File::open(jar)?;
+    let mut archive =
+        ZipArchive::new(file).map_err(|e| io::Error::other(format!("cannot read {}: {e}", jar.display())))?;
+    let entry_name = format!("lib/native/{OS}-{ARCH}/{DLL_PREFIX}modloader_agent{DLL_SUFFIX}");
+    let mut entry = archive.by_name(&entry_name).map_err(|_| {
+        io::Error::other(format!(
+            "{} has no native agent for {OS}-{ARCH} ({entry_name})",
+            jar.display()
+        ))
+    })?;
+    let crc = entry.crc32();
+    let size = entry.size();
+    let dir = env::temp_dir();
+    let target = dir.join(format!("{DLL_PREFIX}modloader_agent-{crc:08x}{DLL_SUFFIX}"));
+    if fs::metadata(&target).is_ok_and(|meta| meta.len() == size) {
+        return Ok(target);
+    }
+    let mut staged = NamedTempFile::new_in(&dir)?;
+    copy(&mut entry, &mut staged)?;
+    #[cfg(unix)]
+    {
+        use std::fs::Permissions;
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::set_permissions(staged.path(), Permissions::from_mode(0o700))?;
+    }
+    match staged.persist_noclobber(&target) {
+        Ok(_) => Ok(target),
+        Err(err) if err.error.kind() == ErrorKind::AlreadyExists => Ok(target),
+        Err(err) => Err(err.error),
     }
 }
 
@@ -232,12 +326,11 @@ impl Jvm {
             .any(|name| command.contains(name))
     }
 
-    /// False for a JVM started with `-XX:+DisableAttachMechanism`, as some clients start theirs: nothing loads into it.
+    /// Whether native loading applies to this JVM; its attach listener settings do not matter.
+    ///
+    /// @agent kimi-k3.1-pro
     pub fn is_attachable(&self) -> bool {
-        !self
-            .command
-            .iter()
-            .any(|argument| argument == "-XX:+DisableAttachMechanism")
+        true
     }
 
     /// The value after `name` on the command line, such as `--gameDir` or `--version`.
@@ -320,9 +413,9 @@ mod tests {
     }
 
     #[test]
-    fn tells_a_jvm_that_refuses_attach() {
+    fn ignores_attach_listener_settings() {
         assert!(jvm(&["java", "net.minecraft.client.main.Main"]).is_attachable());
-        assert!(!jvm(&["java", "-XX:+DisableAttachMechanism", "net.minecraft.client.main.Main"]).is_attachable());
+        assert!(jvm(&["java", "-XX:+DisableAttachMechanism", "net.minecraft.client.main.Main"]).is_attachable());
     }
 
     #[test]
@@ -348,5 +441,41 @@ mod tests {
             "1  java -cp Main",
             jvm(&["java", "-cp", &class_path, "Main"]).to_string()
         );
+    }
+
+    #[test]
+    fn extracts_and_reuses_native_agent_by_crc() {
+        use std::env::consts::{ARCH, DLL_PREFIX, DLL_SUFFIX, OS};
+        use std::fs::{self, File};
+        use std::io::Write;
+
+        use tempfile::NamedTempFile;
+        use zip::ZipWriter;
+        use zip::write::SimpleFileOptions;
+
+        use super::extract_native_agent;
+
+        let jar = NamedTempFile::new().unwrap();
+        let payload = b"fake-native-agent-binary-for-unit-test";
+        {
+            let mut zip = ZipWriter::new(File::create(jar.path()).unwrap());
+            let entry = format!("lib/native/{OS}-{ARCH}/{DLL_PREFIX}modloader_agent{DLL_SUFFIX}");
+            zip.start_file(entry, SimpleFileOptions::default()).unwrap();
+            zip.write_all(payload).unwrap();
+            zip.finish().unwrap();
+        }
+
+        let first = extract_native_agent(jar.path()).unwrap();
+        let second = extract_native_agent(jar.path()).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(payload.as_slice(), fs::read(&first).unwrap().as_slice());
+        let _ = fs::remove_file(&first);
+
+        let empty_jar = NamedTempFile::new().unwrap();
+        {
+            let zip = ZipWriter::new(File::create(empty_jar.path()).unwrap());
+            zip.finish().unwrap();
+        }
+        assert!(extract_native_agent(empty_jar.path()).is_err());
     }
 }

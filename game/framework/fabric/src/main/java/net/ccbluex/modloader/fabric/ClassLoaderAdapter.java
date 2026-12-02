@@ -21,6 +21,7 @@ import org.jspecify.annotations.Nullable;
  *
  * @agent claude-opus-5-5
  * @agent claude-fable-5-2
+ * @agent deepseek-v4.1-flash
  */
 public final class ClassLoaderAdapter implements LanguageAdapter {
 
@@ -34,6 +35,11 @@ public final class ClassLoaderAdapter implements LanguageAdapter {
 
     @Override
     public <T> T create(ModContainer mod, String value, Class<T> type) throws LanguageAdapterException {
+        return entrypoint(value, type);
+    }
+
+    /** The same without a container, for a Fabric of the game's own that does not hand one out. */
+    <T> T entrypoint(String value, Class<T> type) throws LanguageAdapterException {
         String[] parts = value.split("::");
         if (parts.length > 2) {
             throw new LanguageAdapterException("Invalid handle format: " + value);

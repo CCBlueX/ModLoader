@@ -1,6 +1,5 @@
 package net.ccbluex.modloader.mixin;
 
-import java.lang.instrument.Instrumentation;
 import java.lang.invoke.CallSite;
 import java.lang.invoke.ConstantCallSite;
 import java.lang.invoke.MethodHandle;
@@ -19,6 +18,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
+import net.ccbluex.modloader.Jvm;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -28,6 +28,7 @@ import org.jspecify.annotations.Nullable;
  *
  * @agent claude-fable-5-2
  * @agent claude-opus-5-5
+ * @agent gemini-4-neon
  */
 public final class Linker {
 
@@ -72,16 +73,13 @@ public final class Linker {
             Map<String, MethodHandle> fields) {
     }
 
-    private final Instrumentation instrumentation;
     private final Object unsafe;
     private final Map<String, VirtualField> fields = new ConcurrentHashMap<>();
     volatile Generation generation = new Generation(Map.of(), Map.of(), Map.of(), Map.of());
 
-    Linker(Instrumentation instrumentation) throws ReflectiveOperationException {
-        this.instrumentation = instrumentation;
+    Linker() throws ReflectiveOperationException {
         Class<?> type = Class.forName("jdk.internal.misc.Unsafe");
-        instrumentation.redefineModule(type.getModule(), Set.of(),
-                Map.of(type.getPackageName(), Set.of(Linker.class.getModule())), Map.of(), Set.of(), Map.of());
+        Jvm.exportModule(type.getModule(), type.getPackageName(), Linker.class.getModule());
         this.unsafe = type.getMethod("getUnsafe").invoke(null);
     }
 
@@ -411,8 +409,7 @@ public final class Linker {
         Module module = type.getModule();
         Module self = Linker.class.getModule();
         if (!module.isOpen(type.getPackageName(), self)) {
-            instrumentation.redefineModule(module, Set.of(), Map.of(), Map.of(type.getPackageName(), Set.of(self)),
-                    Set.of(), Map.of());
+            Jvm.openModule(module, type.getPackageName(), self);
         }
     }
 }

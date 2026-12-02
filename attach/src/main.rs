@@ -14,6 +14,9 @@ struct Arguments {
     /// Process id of the game; without it the one running Minecraft is used
     #[arg(long, global = true)]
     pid: Option<u32>,
+    /// Load with OS-native injection instead of HotSpot attach
+    #[arg(long, global = true)]
+    inject: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -61,6 +64,7 @@ fn main() -> ExitCode {
 /// Whether every unload went through; one that did not has its reason printed. Any other failure is the error.
 ///
 /// @agent claude-fable-5-2
+/// @agent kimi-k3.1-pro
 fn run(arguments: Arguments) -> Result<bool, Box<dyn Error>> {
     let agent = env::current_exe()?.with_file_name("modloader.jar");
     if !agent.is_file() {
@@ -74,7 +78,11 @@ fn run(arguments: Arguments) -> Result<bool, Box<dyn Error>> {
         Some(pid) => pid,
         None => instance()?,
     };
-    let loader = ModLoader::new(pid, agent);
+    let loader = if arguments.inject {
+        ModLoader::injecting(pid, agent)
+    } else {
+        ModLoader::new(pid, agent)
+    };
     let mut is_done = true;
     match arguments.command {
         Command::Load { properties, jars } => {

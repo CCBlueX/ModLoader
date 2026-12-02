@@ -121,6 +121,10 @@ These are all models used so far and what they cost, summed up by [agent-usage](
   </picture>
 </a>
 
+<a href="https://www.reddit.com/r/programminghumor/s/3Gx5Ns8yG4">
+  <img alt="Claude declined your request; make the Chinese do it" src="docs/claude-refusal.jpeg">
+</a>
+
 ## Commits
 
 `type(scope): subject`, lowercase, no trailing period.

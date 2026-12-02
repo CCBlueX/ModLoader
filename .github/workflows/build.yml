@@ -18,10 +18,16 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
+            platform: linux-x86_64
+            native_lib: libmodloader_agent.so
             program: modloader-linux-x86_64
           - os: macos-latest
+            platform: macos-aarch64
+            native_lib: libmodloader_agent.dylib
             program: modloader-macos-aarch64
           - os: windows-latest
+            platform: windows-x86_64
+            native_lib: modloader_agent.dll
             program: modloader-windows-x86_64.exe
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -43,11 +49,12 @@ jobs:
         # Every Gradle step below reads it as -PmodloaderVersion.
         run: echo "ORG_GRADLE_PROJECT_modloaderVersion=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
       - name: Build
-        # The tests attach the command line tool to a JVM, which every system does its own way.
+        # The tests load the native agent into a JVM, which every system does its own way.
         run: ./gradlew build
-      - name: Test the Rust crate
-        working-directory: attach
-        run: cargo test --locked --all-features
+      - name: Test the Rust crates
+        run: |
+          (cd attach && cargo test --locked --all-features)
+          (cd game/native && cargo test --locked)
       - name: AI usage files and tags
         if: runner.os == 'Linux'
         run: |
@@ -56,34 +63,52 @@ jobs:
           python3 "$RUNNER_TEMP/agent-usage" check --base origin/main
       - name: Collect the release files
         run: |
-          mkdir release
+          mkdir -p release native-libs/${{ matrix.platform }}
           cp game/agent/build/dist/modloader${{ runner.os == 'Windows' && '.exe' || '' }} release/${{ matrix.program }}
-          if [ "$RUNNER_OS" = Linux ]; then
-            cp game/agent/build/dist/modloader.jar api/build/libs/modloader-api.jar release/
-          fi
+          cp game/native/target/release/${{ matrix.native_lib }} native-libs/${{ matrix.platform }}/
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.program }}
           path: release/*
-      - name: Publish to maven.ccbluex.net
-        if: runner.os == 'Linux' && github.event_name == 'push'
-        env:
-          ORG_GRADLE_PROJECT_mavenUsername: ${{ secrets.MAVEN_TOKEN_NAME }}
-          ORG_GRADLE_PROJECT_mavenPassword: ${{ secrets.MAVEN_TOKEN_SECRET }}
-        run: >-
-          ./gradlew publish
-          -PmavenUrl=https://maven.ccbluex.net/${{ github.ref_type == 'tag' && 'releases' || 'snapshots' }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.platform }}
+          path: native-libs/
 
   release:
     needs: build
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v6
       - uses: actions/download-artifact@v8
         with:
+          pattern: modloader-*
           path: release
           merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-*
+          path: native-libs
+          merge-multiple: true
+      - name: Take the version from the tag
+        if: github.ref_type == 'tag'
+        run: echo "ORG_GRADLE_PROJECT_modloaderVersion=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+      - name: Package universal modloader.jar and publish to maven.ccbluex.net
+        env:
+          ORG_GRADLE_PROJECT_mavenUsername: ${{ secrets.MAVEN_TOKEN_NAME }}
+          ORG_GRADLE_PROJECT_mavenPassword: ${{ secrets.MAVEN_TOKEN_SECRET }}
+        run: |
+          ./gradlew :agent:jar :api:jar publish \
+            -PnativeLibsDir="$PWD/native-libs" \
+            -PmavenUrl=https://maven.ccbluex.net/${{ github.ref_type == 'tag' && 'releases' || 'snapshots' }}
+          cp game/agent/build/libs/modloader.jar api/build/libs/modloader-api.jar release/
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}

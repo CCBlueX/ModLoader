@@ -12,12 +12,13 @@ use std::io::{self, Read, Write};
 
 use crate::namespace::Namespace;
 
-/// Loads a Java agent into the JVM, as `VirtualMachine.loadAgent` of the JDK does.
+/// Loads a native JVMTI agent library into the JVM by absolute path.
 ///
 /// @agent claude-fable-5-2
-pub fn load_agent(game: &Namespace, jar: &str, options: &str) -> io::Result<()> {
+/// @agent gemini-4-neon
+pub fn load_native_agent(game: &Namespace, library: &str, options: &str) -> io::Result<()> {
     let mut jvm = os::connect(game)?;
-    jvm.write_all(&request("load", &["instrument", "false", &format!("{jar}={options}")]))?;
+    jvm.write_all(&request("load", &[library, "true", options]))?;
     let mut reply = Vec::new();
     jvm.read_to_end(&mut reply)?;
     result(&String::from_utf8_lossy(&reply))
@@ -41,6 +42,7 @@ fn request(command: &str, arguments: &[&str]) -> Vec<u8> {
 /// the agent library returned.
 ///
 /// @agent claude-fable-5-2
+/// @agent gemini-4-neon
 fn result(reply: &str) -> io::Result<()> {
     let (status, output) = reply.split_once('\n').unwrap_or((reply, ""));
     let output = output.trim();
@@ -49,9 +51,8 @@ fn result(reply: &str) -> io::Result<()> {
         ("", _) => "the JVM closed the connection without an answer".to_string(),
         // An older JVM answers a version it does not know with this status.
         ("101", _) => "the game's Java is older than 24, the first to take this attach protocol".to_string(),
-        // Codes of the JDK's agent library for Java agents.
-        ("0", Some("100")) => "the JVM cannot open the agent jar, or it names no Agent-Class".to_string(),
-        ("0", Some("102")) => "the agent failed to start; the game's log has the reason".to_string(),
+        ("0", Some("100")) => "the JVM cannot load the native agent library".to_string(),
+        ("0", Some("102")) => "the native agent failed to start; the game's log has the reason".to_string(),
         _ => format!("the JVM did not load the agent: {status} {output}"),
     }))
 }
