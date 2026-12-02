@@ -48,6 +48,11 @@ subprojects {
         maxHeapSize = "256m"
         // Tests start a JVM to load mods into; a hung one must not hold a runner.
         timeout = Duration.ofMinutes(5)
+        // As they happen: a run cut off by the timeout writes no report.
+        testLogging {
+            events("failed")
+            exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        }
     }
 
     // Shared by every module with a publication `maven`: where it goes, and the POM's name, url and license.

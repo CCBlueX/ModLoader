@@ -8,7 +8,7 @@ import org.junit.jupiter.api.Timeout;
  *
  * @agent kimi-k3.1-pro
  */
-@Timeout(value = 2, unit = TimeUnit.MINUTES)
+@Timeout(value = 1, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class InjectTest extends LoadTest {
 
     @Override

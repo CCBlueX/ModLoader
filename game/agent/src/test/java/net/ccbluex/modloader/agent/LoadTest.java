@@ -31,7 +31,8 @@ import org.junit.jupiter.api.io.TempDir;
  * @agent gemini-4-neon
  * @agent kimi-k3.1-pro
  */
-@Timeout(value = 2, unit = TimeUnit.MINUTES)
+// Its own thread: a test blocked reading a game that hangs fails instead of holding the whole run.
+@Timeout(value = 1, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class LoadTest {
 
     private static final String GAME_JAVA = testJava();
@@ -62,9 +63,11 @@ class LoadTest {
 
     @AfterEach
     void stopGame() throws InterruptedException {
-        // A normal exit lets the agent delete what it unpacked.
+        // A normal exit lets the agent delete what it unpacked; a game stuck in a load gets no other chance.
         game.destroy();
-        game.waitFor();
+        if (!game.waitFor(10, TimeUnit.SECONDS)) {
+            game.destroyForcibly().waitFor();
+        }
     }
 
     @Test
