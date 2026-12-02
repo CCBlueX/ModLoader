@@ -1,0 +1,13 @@
+{
+  "date": "2026-12-02",
+  "change": "fix: arm thread state size",
+  "tool": "omp",
+  "models": [
+    {
+      "model": "claude-opus-5-5",
+      "provider": "anthropic",
+      "tokens": { "input": 32, "cachedInput": 8746923, "cacheWrite": 16577, "output": 5716 },
+      "usd": 2.00
+    }
+  ]
+}

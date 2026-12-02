@@ -163,7 +163,8 @@ mod arch {
     use super::{Injection, check, symbol, thread_create_running};
 
     const ARM_THREAD_STATE64: c_int = 6;
-    const ARM_THREAD_STATE64_COUNT: u32 = 62;
+    // In 32-bit words, as the kernel counts thread state: 68.
+    const ARM_THREAD_STATE64_COUNT: u32 = (mem::size_of::<ThreadState>() / 4) as u32;
 
     /// @agent kimi-k3.1-pro
     #[repr(C)]
@@ -275,6 +276,7 @@ mod arch {
     }
 
     /// @agent kimi-k3.1-pro
+    /// @agent claude-opus-5-5
     pub fn start(injection: &mut Injection) -> io::Result<()> {
         let mut state: ThreadState = unsafe { mem::zeroed() };
         state.pc = injection.code;
@@ -306,7 +308,7 @@ mod arch {
     use super::{Injection, check, symbol, thread_create_running};
 
     const X86_THREAD_STATE64: c_int = 4;
-    const X86_THREAD_STATE64_COUNT: u32 = 42;
+    const X86_THREAD_STATE64_COUNT: u32 = (mem::size_of::<ThreadState>() / 4) as u32;
 
     /// @agent kimi-k3.1-pro
     #[repr(C)]
