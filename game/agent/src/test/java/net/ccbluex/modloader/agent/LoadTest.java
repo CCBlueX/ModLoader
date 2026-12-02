@@ -246,6 +246,40 @@ class LoadTest {
     }
 
     @Test
+    void unloadsModsThatNeedIt(@TempDir Path directory) throws Exception {
+        Files.writeString(directory.resolve("Addon.java"), """
+                import net.ccbluex.modloader.api.LoadedMod;
+                import net.ccbluex.modloader.api.RuntimeMod;
+
+                public class Addon implements RuntimeMod {
+                    public void load(LoadedMod mod) {
+                    }
+
+                    public void unload() {
+                        System.out.println("addon unloaded");
+                    }
+                }
+                """);
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, "-cp", System.getProperty("api.jar"),
+                "-d", directory.toString(), directory.resolve("Addon.java").toString()));
+        Path addon = directory.resolve("addon.jar");
+        try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(addon))) {
+            entry(out, "Addon.class", Files.readAllBytes(directory.resolve("Addon.class")));
+            entry(out, "META-INF/services/net.ccbluex.modloader.api.RuntimeMod", "Addon".getBytes());
+            entry(out, "fabric.mod.json", "{\"id\": \"addon\", \"depends\": {\"client\": \"*\"}}".getBytes());
+        }
+        Path client = directory.resolve("client.jar");
+        try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(client))) {
+            entry(out, "fabric.mod.json", "{\"id\": \"client\"}".getBytes());
+        }
+
+        assertEquals("loaded client (Fabric)\nloaded addon (Fabric)", cli("load", client.toString(), addon.toString()));
+        assertEquals("unloaded client\n  unloaded with it: addon", cli("unload", "client"));
+        assertEquals("addon unloaded", gameOutput.readLine());
+        assertEquals("no mods loaded", cli("list"));
+    }
+
+    @Test
     void unloadsPairedManagedMod(@TempDir Path directory) throws Exception {
         Files.writeString(directory.resolve("ManagedTarget.java"), """
                 import java.lang.ref.WeakReference;

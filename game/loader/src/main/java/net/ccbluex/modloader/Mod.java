@@ -108,14 +108,14 @@ final class Mod implements LoadedMod {
     @Override
     public void unload() {
         Mod top = root();
-        if (!top.isUnloaded) {
-            loader.checkUnload(top);
-        }
-        List<Mod> going = new ArrayList<>();
-        top.collect(going);
-        if (going.isEmpty()) {
+        if (top.isUnloaded) {
             return;
         }
+        List<Mod> roots = loader.withDependents(top);
+        roots.forEach(loader::checkUnload);
+        List<Mod> going = new ArrayList<>();
+        // The mods that need this one stop first.
+        roots.reversed().forEach(mod -> mod.collect(going));
         // Before the mods leave the loader: their unload may still load classes from managed and bundled mods.
         going.forEach(mod -> mod.entrypoints.forEach(RuntimeMod::unload));
         loader.finishUnload(going);
@@ -129,6 +129,12 @@ final class Mod implements LoadedMod {
             managed.forEach(mod -> mod.collect(going));
             bundled.forEach(mod -> mod.collect(going));
         }
+    }
+
+    /** Whether {@code id} is this mod, one it manages or one bundled with them. */
+    boolean holds(String id) {
+        return id.equals(file.id) || managed.stream().anyMatch(mod -> mod.holds(id))
+                || bundled.stream().anyMatch(mod -> mod.holds(id));
     }
 
     void close() {

@@ -347,15 +347,41 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
         if (mod == null) {
             throw new IllegalArgumentException("not loaded by ModLoader");
         }
-        checkUnload(mod.root());
+        List<Mod> roots = withDependents(mod.root());
+        roots.forEach(this::checkUnload);
+        List<String> notes = new ArrayList<>();
+        if (roots.size() > 1) {
+            notes.add("unloaded with it: " + String.join(", ", roots.stream().skip(1).map(Mod::id).toList()));
+        }
+        roots = null;
         Framework framework = mod.file.framework;
         Runnable task = mod::unload;
         mod = null;
         runOnGameThread(task);
         task = null;
         Jvm.forceGc();
-        return new Unloaded(framework.isPresent() && !framework.hasStartedGame()
-                ? List.of(framework.name() + " and the mods that came with it stay until the game exits") : List.of());
+        if (framework.isPresent() && !framework.hasStartedGame()) {
+            notes.add(framework.name() + " and the mods that came with it stay until the game exits");
+        }
+        return new Unloaded(notes);
+    }
+
+    /**
+     * {@code root} and the roots of the loaded mods that need a mod of it or of one already listed: they cannot run
+     * without it.
+     */
+    List<Mod> withDependents(Mod root) {
+        List<Mod> roots = new ArrayList<>(List.of(root));
+        for (int i = 0; i < roots.size(); i++) {
+            Mod going = roots.get(i);
+            for (Mod other : mods.values()) {
+                if (roots.stream().noneMatch(listed -> listed.holds(other.id()))
+                        && other.file.dependencies().stream().anyMatch(going::holds)) {
+                    roots.add(other.root());
+                }
+            }
+        }
+        return roots;
     }
 
     @Nullable Mod mod(String id) {
