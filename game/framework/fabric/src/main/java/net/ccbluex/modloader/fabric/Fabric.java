@@ -55,11 +55,12 @@ public final class Fabric implements Framework {
 
     /**
      * Knot's bytes with access wideners and its entrypoint patches applied, as its Mixin got them. Fabric brought
-     * in runs no Mixin over the game's classes.
+     * in runs no Mixin over the game's classes. Another launcher has its own steps before Mixin, which ModLoader
+     * cannot repeat, and may refuse the bytes.
      */
     @Override
     public byte @Nullable [] preMixinClass(String name) {
-        if (isBroughtIn() || isOwnLayer()) {
+        if (!isKnot()) {
             return null;
         }
         try {
@@ -67,6 +68,19 @@ public final class Fabric implements Framework {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    /**
+     * Without Knot the game's mixins cannot run again over the classes as they were, so an injection at a call that a
+     * game mixin already wrapped finds nothing there: it is left out rather than refusing the mod.
+     */
+    @Override
+    public boolean isStrict() {
+        return hasStartedGame() && isKnot();
+    }
+
+    private static boolean isKnot() {
+        return FabricLauncherBase.getLauncher() instanceof net.fabricmc.loader.impl.launch.knot.Knot;
     }
 
     /** Without Knot the libraries Fabric's mods use are the game's own, which have no parent to share. */
@@ -167,8 +181,8 @@ public final class Fabric implements Framework {
     }
 
     /**
-     * Whether the game runs Fabric through a layer of its own: the Fabric Loader API is there, but its mod list and
-     * its pre-mixin class bytes are not.
+     * Whether the game runs Fabric through a layer of its own: the Fabric Loader API is there, but the loader is a
+     * class of the layer, with its own entrypoints, and no Knot.
      */
     static boolean isOwnLayer() {
         return !Framework.hasClass("org.quiltmc.loader.api.QuiltLoader")

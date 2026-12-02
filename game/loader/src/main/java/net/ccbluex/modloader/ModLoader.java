@@ -464,7 +464,7 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
             if (!mod.file.mixinConfigs().isEmpty()) {
                 configs.put(mod.id(), mod.file.mixinConfigs());
             }
-            if (!mod.file.framework.hasStartedGame()) {
+            if (!mod.file.framework.isStrict()) {
                 relaxed.add(mod.id());
             }
             jars.addAll(List.of(mod.classLoader.getURLs()));

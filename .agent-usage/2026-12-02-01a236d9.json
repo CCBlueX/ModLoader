@@ -1,0 +1,13 @@
+{
+  "date": "2026-12-02",
+  "change": "feat: relax fabric without knot",
+  "tool": "omp",
+  "models": [
+    {
+      "model": "claude-opus-5-5",
+      "provider": "anthropic",
+      "tokens": { "input": 1084, "cachedInput": 58932100, "cacheWrite": 839466, "output": 86783 },
+      "usd": 20.24
+    }
+  ]
+}

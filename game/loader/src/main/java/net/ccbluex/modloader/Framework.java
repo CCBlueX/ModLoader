@@ -29,6 +29,14 @@ public interface Framework {
         return isPresent();
     }
 
+    /**
+     * Whether a mod of this framework applies in full or not at all. Otherwise an injection that finds no target, or
+     * does not fit it, is left out with a note.
+     */
+    default boolean isStrict() {
+        return hasStartedGame();
+    }
+
     /** Only called when {@link #isPresent} holds. */
     boolean isLoaded(String id);
 

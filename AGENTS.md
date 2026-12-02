@@ -114,7 +114,8 @@ quilt or forge, another session's game test included.
   payload meets their codec and every connection drops in the configuration phase (`RegistrationPayload cannot
   be cast to MinecraftRegisterPayload`). Its API classes stay; a call that needs a connection's addon, such as
   `ClientPlayNetworking.getSendable`, fails there with a `ClassCastException`.
-- A mod whose framework did not start the game (`Framework.hasStartedGame`) is relaxed: a failing entrypoint
+- A mod whose framework is not strict (`Framework.isStrict`: it did not start the game, or Fabric without Knot,
+  which hands out no pre-mixin classes) is relaxed: a failing entrypoint
   (`Mod.startInFramework`), an injector without target (`MixinHost.relax`, `MixinSession.leftOut`) or that does not
   fit it (`MixinHost.drop`, then Mixin runs over the class again), a method change `Outliner` refuses and a failing
   appended static initializer (`MixinManager.apply`) of a class it mixes into become `left out:` notes. An accessor
