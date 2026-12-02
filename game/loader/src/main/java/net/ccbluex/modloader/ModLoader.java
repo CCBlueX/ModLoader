@@ -139,7 +139,7 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
     @Override
     public void close() {
         for (Mod mod : List.copyOf(mods.values())) {
-            if (mods.values().stream()
+            if (mods.get(mod.id()) == mod && mods.values().stream()
                     .noneMatch(other -> other.bundled.contains(mod) || other.managed.contains(mod))) {
                 try {
                     unload(mod.id());
