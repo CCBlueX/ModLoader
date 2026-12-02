@@ -121,6 +121,8 @@ together with the mod's, as they would have at startup. Unloading the mod puts t
 6. Some native libraries cannot be initialized a second time in the same process even after their mod unloads:
    Chromium Embedded Framework (`libcef`) installs process-global state that breaks on unmap, so `libcef` stays
    pinned in memory and its browser stays off on a later reload until the game exits.
+7. A method that is running when the mod loads, such as `Minecraft.run` with the game loop, keeps its old code
+   until it returns; a mixin into it takes effect for the game's next call.
 
 ### Mods outside their framework
 
