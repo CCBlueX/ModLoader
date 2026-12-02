@@ -128,6 +128,11 @@ quilt or forge, another session's game test included.
   the overloads its `@Inject` handler's parameters and its points' targets fit (`MixinHost.pin`): Mixin takes the
   first by that name, on Forge often the framework's (`EntityFluidInteraction.applyCurrentTo`,
   `Player.getDestroySpeed`, `ModelBlockRenderer.tesselateBlock`). Everything else stays strict.
+- Without Knot, a mod's mixins run over the class as loaded, the game's mixins in it; Mixin's metadata of such a
+  target comes from the same bytes (`MixinHost.loadedTargets`), or MixinExtras misses the methods the game's mixins
+  added. An injector into a method a game's `@WrapMethod` emptied also targets `name$mixinextras$wrapped$N`
+  (`MixinHost.follow`); a call a game's `@WrapOperation` took sits in a static bridge no instance handler fits, and
+  stays left out.
 - A Fabric layer's loader can subclass `FabricLoaderImpl` with its own `modMap`, `mods` and a cached
   `modContainerMap`: `ModContainers` uses the subclass's fields and builds that map again.
 - Quilt Loader ships Fabric Loader's classes (`FabricLoaderImpl`, `FabricLauncherBase`, Knot) as shims over its

@@ -77,6 +77,8 @@ public final class MixinHost implements IMixinService, IClassProvider, IClassByt
     static final Map<String, List<ClassNode>> relaxedClasses = new HashMap<>();
     /** By target, what {@link #drop} took out, in words for the person loading the mod. */
     static final Map<String, List<String>> dropped = new HashMap<>();
+    /** Targets of relaxed mixins that Mixin runs over as loaded, see {@link #bytes}. */
+    static final Set<String> loadedTargets = new HashSet<>();
     /** What the game's frameworks replaced, which the injectors of relaxed mixins name; see {@link #replace}. */
     static List<Framework.Replacement> replacements = List.of();
 
@@ -259,6 +261,10 @@ public final class MixinHost implements IMixinService, IClassProvider, IClassByt
         if (framed != null) {
             return framed;
         }
+        // Mixin runs over the loaded class there, so its metadata has to know what the game's mixins added.
+        if (loadedTargets.contains(binaryName) && classes.apply(binaryName) instanceof byte[] loaded) {
+            return loaded;
+        }
         try (InputStream in = loader.getResourceAsStream(path)) {
             return in != null ? in.readAllBytes() : classes.apply(binaryName);
         }
@@ -298,6 +304,8 @@ public final class MixinHost implements IMixinService, IClassProvider, IClassByt
      */
     private void relax(ClassNode mixin) throws IOException {
         List<ClassNode> targets = new ArrayList<>();
+        // What Mixin runs over when the framework hands out no class as it was, with the game's mixins in it.
+        List<ClassNode> loaded = new ArrayList<>();
         AnnotationNode mixinAnnotation = Annotations.getInvisible(mixin, Mixin.class);
         if (mixinAnnotation != null) {
             List<String> names = new ArrayList<>(Annotations.getValue(mixinAnnotation, "targets", List.<String>of()));
@@ -306,9 +314,11 @@ public final class MixinHost implements IMixinService, IClassProvider, IClassByt
             for (String name : names) {
                 byte[] bytes = bytes(name);
                 if (bytes != null) {
-                    ClassNode node = new ClassNode();
-                    new ClassReader(bytes).accept(node, 0);
-                    targets.add(node);
+                    targets.add(node(bytes));
+                }
+                if (sources.apply(name) == null && classes.apply(name) instanceof byte[] mixed) {
+                    loaded.add(node(mixed));
+                    loadedTargets.add(name);
                 }
             }
         }
@@ -329,6 +339,7 @@ public final class MixinHost implements IMixinService, IClassProvider, IClassByt
                 }
                 replace(annotation, targets);
                 pin(annotation, method, targets);
+                follow(annotation, loaded);
                 Integer require = Annotations.getValue(annotation, "require");
                 if (require == null || require != 0) {
                     Annotations.setValue(annotation, "require", 0);
@@ -341,6 +352,12 @@ public final class MixinHost implements IMixinService, IClassProvider, IClassByt
                 }
             }
         }
+    }
+
+    private static ClassNode node(byte[] bytes) {
+        ClassNode node = new ClassNode();
+        new ClassReader(bytes).accept(node, 0);
+        return node;
     }
 
     /**
@@ -397,6 +414,42 @@ public final class MixinHost implements IMixinService, IClassProvider, IClassByt
         if (!pinned.equals(selectors)) {
             Annotations.setValue(injector, "method", pinned);
         }
+    }
+
+    /**
+     * Adds the method a game's {@code @WrapMethod} moved the named one's body into, {@code name$mixinextras$wrapped$N},
+     * when the named method has none of the injector's points: that is the method as it was. A call a game's
+     * {@code @WrapOperation} replaced is gone from the class, into a static bridge an instance handler cannot reach.
+     */
+    private static void follow(AnnotationNode injector, List<ClassNode> targets) {
+        List<String> points = points(injector).stream()
+                .map(point -> Annotations.<String>getValue(point, "target")).filter(Objects::nonNull).toList();
+        if (points.isEmpty()) {
+            return;
+        }
+        List<String> selectors = new ArrayList<>(Annotations.getValue(injector, "method", List.<String>of()));
+        List<String> followed = new ArrayList<>(selectors);
+        for (String selector : selectors) {
+            for (ClassNode target : targets) {
+                List<MethodNode> named = target.methods.stream()
+                        .filter(method -> method.name.equals(name(selector))).toList();
+                if (named.isEmpty() || named.stream().anyMatch(method -> hasAny(method, points))) {
+                    continue;
+                }
+                for (MethodNode method : target.methods) {
+                    if (method.name.startsWith(name(selector) + "$mixinextras$wrapped$") && hasAny(method, points)) {
+                        followed.add(method.name + method.desc);
+                    }
+                }
+            }
+        }
+        if (followed.size() > selectors.size()) {
+            Annotations.setValue(injector, "method", followed);
+        }
+    }
+
+    private static boolean hasAny(MethodNode method, List<String> points) {
+        return points.stream().anyMatch(point -> has(method, point));
     }
 
     private static @Nullable String arguments(MethodNode handler) {

@@ -67,6 +67,10 @@ ModLoader adds the mods to that loader's mod list, where they find their own con
 itself. The bridge class goes into the game's class loader, which such a layer does not delegate to the bootstrap
 loader.
 
+Without those classes, a mod's mixins run over the game's classes as loaded, with the layer's mixins in them, which
+do not run again. An injection into a method the layer wrapped whole follows the body into the method that now holds
+it; one at a call the layer wrapped or redirected finds nothing and is left out, as for a mod outside its framework.
+
 ## What runs
 
 | In the mod | Runs in a game with |
