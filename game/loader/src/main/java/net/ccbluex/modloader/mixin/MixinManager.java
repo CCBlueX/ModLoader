@@ -153,6 +153,21 @@ public final class MixinManager {
         }
     }
 
+    /**
+     * Puts every class this changed back as the game defined it, at once. A failed load does this on the game thread
+     * before its slow revert: the game would run the hooks of mods that did not start until then. Linked calls stay
+     * as they are, and the next {@link #apply} puts back what the remaining mods need.
+     */
+    public synchronized void strip() throws ReflectiveOperationException {
+        if (redefined.isEmpty()) {
+            return;
+        }
+        List<Class<?>> classes = List.copyOf(redefined);
+        byte[][] bytes = classes.stream().map(type -> Objects.requireNonNull(baselines.get(type))).toArray(byte[][]::new);
+        Jvm.redefineClasses(classes.toArray(Class<?>[]::new), bytes);
+        redefined = Set.of();
+    }
+
     private List<String> apply(MixinCompiler next, Map<String, Redefinition> redefinitions)
             throws ReflectiveOperationException {
         GeneratedClassLoader generated = new GeneratedClassLoader(next, modClasses, support);

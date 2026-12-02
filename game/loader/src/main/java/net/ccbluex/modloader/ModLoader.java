@@ -265,9 +265,22 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
                 mod.start();
             }
         } catch (ReflectiveOperationException e) {
+            strip(e);
             throw new CompletionException(e);
+        } catch (RuntimeException | Error e) {
+            strip(e);
+            throw e;
         } finally {
             thread.setContextClassLoader(context);
+        }
+    }
+
+    /** Before the game runs on: a mod that failed to start crashes the game from its hooks while revert compiles. */
+    private void strip(Throwable failure) {
+        try {
+            mixins.strip();
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            failure.addSuppressed(e);
         }
     }
 

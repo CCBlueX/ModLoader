@@ -214,7 +214,9 @@ Mixins:
   already redefined.
 - `MixinManager.compile` is slow and runs on the attach thread; `apply` (the redefinition) and the mod's start run
   in one task on the client thread while the singleplayer server waits (`ModLoader.runOnGameThread`). A mod's
-  handlers running before its start crashed LiquidBounce in a world. A dedicated server keeps ticking meanwhile.
+  handlers running before its start crashed LiquidBounce in a world. A dedicated server keeps ticking meanwhile. A
+  start that fails takes every mixin out at once in that task (`MixinManager.strip`) before the revert compiles
+  what stays: the server ticked into the half-started client's hooks and crashed the game.
 - On a client outside a world `Loading` puts the game's `LoadingOverlay` up from the start of a load until the
   task on the client thread begins, unless another overlay is up. It is gone before the mods start, so a mod that
   starts over several ticks shows its own. A resource reload asked for while a `LoadingOverlay` is up waits until
