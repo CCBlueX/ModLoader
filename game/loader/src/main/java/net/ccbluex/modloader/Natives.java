@@ -23,6 +23,7 @@ import org.jspecify.annotations.Nullable;
  * thread context class loaders, and {@link ThreadLocal} entries) that would otherwise keep the loader alive.
  *
  * @agent gemini-4-neon
+ * @agent claude-opus-5-5
  */
 final class Natives {
 
@@ -273,7 +274,8 @@ final class Natives {
 
     /**
      * Loads a mod's {@code MainDispatcherFactory} via {@code modLoader} instead of the game's loader so HotSpot's
-     * SystemDictionary does not pin the mod permanently.
+     * SystemDictionary does not pin the mod permanently. Also where coroutines come from a mod that stays, such as
+     * the Fabric Kotlin of a game Fabric was brought into: {@link #cleanKotlin} left it the missing dispatcher.
      */
     static void refreshMainDispatcher(ModClassLoader modLoader) {
         if (modLoader.findResource("META-INF/services/kotlinx.coroutines.internal.MainDispatcherFactory") == null) {
@@ -282,9 +284,6 @@ final class Natives {
         try {
             Class<?> factoryClass = Class.forName(
                     "kotlinx.coroutines.internal.MainDispatcherFactory", false, modLoader);
-            if (factoryClass.getClassLoader() instanceof ModClassLoader) {
-                return;
-            }
             Class<?> loaderClass = Class.forName(
                     "kotlinx.coroutines.internal.MainDispatcherLoader", true, factoryClass.getClassLoader());
             Field dispatcherField = loaderClass.getDeclaredField("dispatcher");
