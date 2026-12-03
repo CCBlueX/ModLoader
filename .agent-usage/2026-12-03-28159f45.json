@@ -1,0 +1,13 @@
+{
+  "date": "2026-12-03",
+  "change": "feat: resident mods across modloader updates",
+  "tool": "omp",
+  "models": [
+    {
+      "model": "claude-opus-5-5",
+      "provider": "anthropic",
+      "tokens": { "input": 94, "cachedInput": 23900916, "cacheWrite": 566837, "output": 27564 },
+      "usd": 9.87
+    }
+  ]
+}

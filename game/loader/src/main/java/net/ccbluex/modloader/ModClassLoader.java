@@ -60,14 +60,17 @@ public final class ModClassLoader extends URLClassLoader {
     private final ModFile file;
     private final Path jar;
     private final Collection<Mod> mods;
+    private final List<URLClassLoader> inherited;
     private final MixinManager mixins;
     private final Set<String> own = new HashSet<>();
 
-    ModClassLoader(ModFile file, Collection<Mod> mods, MixinManager mixins) throws IOException {
+    ModClassLoader(ModFile file, Collection<Mod> mods, List<URLClassLoader> inherited, MixinManager mixins)
+            throws IOException {
         super(file.id, new URL[] {file.path.toUri().toURL()}, ModLoader.class.getClassLoader());
         this.file = file;
         this.jar = file.path;
         this.mods = mods;
+        this.inherited = inherited;
         this.mixins = mixins;
         Jvm.trackClassLoader(this);
         preferOwn(jar);
@@ -244,6 +247,11 @@ public final class ModClassLoader extends URLClassLoader {
                 found = mod.classLoader.findResource(name);
             }
         }
+        for (URLClassLoader loader : inherited) {
+            if (found == null) {
+                found = loader.findResource(name);
+            }
+        }
         return found;
     }
 
@@ -255,6 +263,9 @@ public final class ModClassLoader extends URLClassLoader {
             if (mod.classLoader != this) {
                 found.addAll(Collections.list(mod.classLoader.findResources(name)));
             }
+        }
+        for (URLClassLoader loader : inherited) {
+            found.addAll(Collections.list(loader.findResources(name)));
         }
         return Collections.enumeration(found);
     }
@@ -293,7 +304,20 @@ public final class ModClassLoader extends URLClassLoader {
                 found = mod.classLoader.findOwnClass(name);
             }
         }
-        return found;
+        return found != null ? found : findInherited(inherited, name);
+    }
+
+    /** A class of the resident mods an earlier ModLoader loaded, null when they have none by that name. */
+    static @Nullable Class<?> findInherited(List<URLClassLoader> inherited, String name) {
+        for (URLClassLoader loader : inherited) {
+            if (loader.findResource(name.replace('.', '/') + ".class") != null) {
+                try {
+                    return loader.loadClass(name);
+                } catch (ClassNotFoundException _) {
+                }
+            }
+        }
+        return null;
     }
 
     /** A class from the jars of this mod, null when they have none by that name. */

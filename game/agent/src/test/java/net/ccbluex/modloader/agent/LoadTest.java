@@ -10,6 +10,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -294,6 +295,15 @@ class LoadTest {
         assertTrue(cli("unload", "library").endsWith("stays until the game exits"));
         assertEquals("loaded client (Fabric)", cli("load", client.toString()));
         assertEquals("client start 2", gameOutput.readLine());
+        assertEquals("unloaded client", cli("unload", "client"));
+
+        // A newer modloader.jar takes over the resident mod of the one before.
+        Path jar = Path.of(System.getProperty("modloader.cli")).resolveSibling("modloader.jar");
+        Files.setLastModifiedTime(jar, FileTime.fromMillis(Files.getLastModifiedTime(jar).toMillis() + 1000));
+        assertEquals(List.of("library"), cli("list").lines().map(line -> line.split(" ")[0]).toList());
+        assertTrue(cli("unload", "library").endsWith("stays until the game exits"));
+        assertEquals("loaded client (Fabric)", cli("load", client.toString()));
+        assertEquals("client start 3", gameOutput.readLine());
         assertEquals("unloaded client", cli("unload", "client"));
     }
 

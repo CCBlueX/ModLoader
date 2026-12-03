@@ -292,7 +292,8 @@ Mixins:
   - A jar with `ModLoader-Resident: true` (`ModLoader.RESIDENT`) is a root of its own (`Mod.residents`, not
     `bundled`) and `checkUnload` refuses it, so its class loader and natives never close: for state a process starts
     once, such as CEF (LiquidBounce's nested `jcef` mod holds `org.cef` and libjcef). Nothing in it may reference a
-    class of a mod that unloads.
+    class of a mod that unloads. A ModLoader of a newer `modloader.jar` finds the resident class loaders of the one
+    before by class name (`ModLoader.earlierResidents`) and takes their classes and resources as siblings (`Inherited`).
 - Not done yet, fails where it is used rather than at load: default methods of an interface a mixin adds.
 
 ## Agent usage

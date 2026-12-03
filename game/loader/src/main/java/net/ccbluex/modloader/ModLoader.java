@@ -2,7 +2,9 @@ package net.ccbluex.modloader;
 
 import com.google.gson.Gson;
 import java.io.IOException;
+import java.net.URI;
 import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.file.FileSystem;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
@@ -27,6 +29,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
 import java.util.jar.JarFile;
 import java.util.jar.Manifest;
+import java.util.stream.Stream;
 import net.ccbluex.modloader.mixin.MixinManager;
 import org.jspecify.annotations.Nullable;
 
@@ -99,9 +102,18 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
     private record Refusal(String error) {
     }
 
+    /**
+     * A resident mod an earlier ModLoader of this game loaded, whose class loader is of that loader's version.
+     *
+     * @agent claude-opus-5-5
+     */
+    private record Inherited(ModFile file, URLClassLoader classLoader) {
+    }
+
     private final List<Framework> frameworks = ServiceLoader.load(Framework.class, ModLoader.class.getClassLoader())
             .stream().map(ServiceLoader.Provider::get).sorted(Comparator.comparing(Framework::name)).toList();
     private final Map<String, Mod> mods = new ConcurrentHashMap<>();
+    private final Map<String, Inherited> inherited = new ConcurrentHashMap<>();
     private final MixinManager mixins;
 
     public ModLoader(Path lib) throws IOException, ReflectiveOperationException {
@@ -119,6 +131,27 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
                 framework.share(parent -> new SharedClassLoader(parent, mods.values()));
             }
         }
+        for (URLClassLoader resident : earlierResidents()) {
+            ModFile file = read(Path.of(URI.create(resident.getURLs()[0].toString())));
+            if (file != null) {
+                inherited.put(file.id, new Inherited(file, resident));
+            }
+        }
+    }
+
+    /** The class loaders of resident mods that a ModLoader of another modloader.jar loaded into this game. */
+    private static Set<URLClassLoader> earlierResidents() throws IOException {
+        Set<URLClassLoader> found = new HashSet<>();
+        Set<ClassLoader> seen = new HashSet<>();
+        for (Class<?> type : Jvm.loadedClasses()) {
+            ClassLoader loader = type.getClassLoader();
+            if (loader instanceof URLClassLoader urls && seen.add(loader) && loader.getClass() != ModClassLoader.class
+                    && loader.getClass().getName().equals(ModClassLoader.class.getName())
+                    && urls.getURLs().length > 0 && isResident(Path.of(URI.create(urls.getURLs()[0].toString())))) {
+                found.add(urls);
+            }
+        }
+        return found;
     }
 
     @Override
@@ -132,7 +165,9 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
                         Instance.isClient());
                 case "load" -> load(Objects.requireNonNull(request.items(), "load needs jars"), request.properties());
                 case "unload" -> unload(Objects.requireNonNull(request.item(), "unload needs a mod id"));
-                case "list" -> new LoadedMods(mods.values().stream().map(mod -> new Entry(mod.file)).toList());
+                case "list" -> new LoadedMods(Stream.concat(
+                        inherited.values().stream().map(Inherited::file), mods.values().stream().map(mod -> mod.file))
+                        .map(Entry::new).toList());
                 default -> throw new IllegalArgumentException("unknown command " + request.command());
             };
         } catch (Exception | LinkageError e) {
@@ -147,7 +182,7 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
     @Override
     public void close() {
         for (Mod mod : List.copyOf(mods.values())) {
-            if (mods.get(mod.id()) == mod && mods.values().stream()
+            if (mods.get(mod.id()) == mod && !mod.isResident && mods.values().stream()
                     .noneMatch(other -> other.bundled.contains(mod) || other.managed.contains(mod))) {
                 try {
                     unload(mod.id());
@@ -316,7 +351,8 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
      * library joins the mod's class path.
      */
     private Mod open(ModFile file, List<Mod> loaded) throws IOException {
-        Mod mod = new Mod(this, file, new ModClassLoader(file, mods.values(), mixins), isResident(file));
+        Mod mod = new Mod(this, file, new ModClassLoader(file, mods.values(), inheritedLoaders(), mixins),
+                isResident(file.path));
         loaded.add(mod);
         for (String entry : file.nestedJars()) {
             Path nested = extract(file.path, entry);
@@ -336,8 +372,8 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
         return mod;
     }
 
-    private static boolean isResident(ModFile file) throws IOException {
-        try (JarFile jar = new JarFile(file.path.toFile())) {
+    private static boolean isResident(Path path) throws IOException {
+        try (JarFile jar = new JarFile(path.toFile())) {
             Manifest manifest = jar.getManifest();
             return manifest != null && Boolean.parseBoolean(manifest.getMainAttributes().getValue(RESIDENT));
         }
@@ -381,7 +417,8 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
     private Unloaded unload(String id) {
         Mod mod = mods.get(id);
         if (mod == null) {
-            throw new IllegalArgumentException("not loaded by ModLoader");
+            throw new IllegalArgumentException(
+                    inherited.containsKey(id) ? "stays until the game exits" : "not loaded by ModLoader");
         }
         List<Mod> roots = withDependents(mod.root());
         roots.forEach(this::checkUnload);
@@ -521,7 +558,11 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
                 return found;
             }
         }
-        return null;
+        return ModClassLoader.findInherited(inheritedLoaders(), name);
+    }
+
+    private List<URLClassLoader> inheritedLoaders() {
+        return inherited.values().stream().map(Inherited::classLoader).toList();
     }
 
     private byte @Nullable [] preMixinClass(String name) {
@@ -550,7 +591,7 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
     }
 
     private boolean isLoaded(String id) {
-        return id.equals("minecraft") || id.equals("java") || mods.containsKey(id)
+        return id.equals("minecraft") || id.equals("java") || mods.containsKey(id) || inherited.containsKey(id)
                 || frameworks.stream().anyMatch(framework -> framework.isPresent() && framework.isLoaded(id));
     }
 
