@@ -1,0 +1,13 @@
+{
+  "date": "2026-12-03",
+  "change": "fix: added fields of unloaded mods",
+  "tool": "omp",
+  "models": [
+    {
+      "model": "claude-opus-5-5",
+      "provider": "anthropic",
+      "tokens": { "input": 2, "cachedInput": 507015, "cacheWrite": 804, "output": 466 },
+      "usd": 0.12
+    }
+  ]
+}

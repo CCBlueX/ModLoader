@@ -182,6 +182,7 @@ public final class MixinManager {
         Map<Class<?>, Method> initializers = new HashMap<>();
         Set<Class<?>> relaxed = new HashSet<>();
         Map<String, MethodHandle> fields = new HashMap<>();
+        Set<String> addedFields = new HashSet<>();
         for (Map.Entry<String, Redefinition> entry : redefinitions.entrySet()) {
             Redefinition redefinition = entry.getValue();
             Class<?> target = Class.forName(entry.getKey(), false, game);
@@ -204,6 +205,7 @@ public final class MixinManager {
                     }
                 }
             }
+            redefinition.addedFields().forEach(field -> addedFields.add(target.getName() + '.' + field));
             methods.put(target, addedMethods);
             if (redefinition.isRelaxed()) {
                 relaxed.add(target);
@@ -222,7 +224,7 @@ public final class MixinManager {
         }
 
         companions.putAll(added);
-        linker.generation = new Linker.Generation(companions, methods, interfaces, fields);
+        linker.generation = new Linker.Generation(companions, methods, interfaces, fields, addedFields);
         List<String> failed;
         try {
             failed = initialize(initializers, relaxed);
@@ -231,11 +233,9 @@ public final class MixinManager {
             linker.generation = previous;
             throw e;
         }
-        linker.generation = new Linker.Generation(added, methods, interfaces, fields);
-        // shortcut: fields a mod added stay when another mod still mixes into the class; attribute fields to mods
-        // if a reload ever reads stale ones
+        linker.generation = new Linker.Generation(added, methods, interfaces, fields, addedFields);
         initialized.keySet().retainAll(methods.keySet());
-        linker.forget(methods.keySet());
+        linker.forget();
         redefined = Set.copyOf(methods.keySet());
         Set<String> before = skipped;
         // In order, so that notes of one class stay together.

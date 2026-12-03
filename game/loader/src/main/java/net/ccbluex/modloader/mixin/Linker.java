@@ -11,7 +11,6 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -65,17 +64,19 @@ public final class Linker {
      * @param methods by class, the methods mixins added to it: name and descriptor to the companion method
      * @param interfaces by interface, the classes mixins added it to
      * @param fields by class and field name, what computes the value of a field a mixin added for an object
+     * @param addedFields by class and field name, every field the mixins added
      */
     record Generation(
             Map<String, Class<?>> companions,
             Map<Class<?>, Map<String, MethodHandle>> methods,
             Map<Class<?>, List<Class<?>>> interfaces,
-            Map<String, MethodHandle> fields) {
+            Map<String, MethodHandle> fields,
+            Set<String> addedFields) {
     }
 
     private final Object unsafe;
     private final Map<String, VirtualField> fields = new ConcurrentHashMap<>();
-    volatile Generation generation = new Generation(Map.of(), Map.of(), Map.of(), Map.of());
+    volatile Generation generation = new Generation(Map.of(), Map.of(), Map.of(), Map.of(), Set.of());
 
     Linker() throws ReflectiveOperationException {
         Class<?> type = Class.forName("jdk.internal.misc.Unsafe");
@@ -394,13 +395,11 @@ public final class Linker {
     }
 
     /**
-     * Drops the values of the fields mixins added to classes other than these, and has the others computed by the
-     * code of the current generation.
+     * Drops the values of the fields the mixins of the current generation no longer add, which a mod that unloaded
+     * added, and has the others computed by the code of the current generation.
      */
-    void forget(Set<Class<?>> mixed) {
-        Set<String> owners = new HashSet<>();
-        mixed.forEach(type -> owners.add(type.getName()));
-        fields.keySet().removeIf(field -> !owners.contains(field.substring(0, field.lastIndexOf('.'))));
+    void forget() {
+        fields.keySet().retainAll(generation.addedFields());
         fields.forEach((key, field) -> field.initializer = generation.fields().get(key));
     }
 

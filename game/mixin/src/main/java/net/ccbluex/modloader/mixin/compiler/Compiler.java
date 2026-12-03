@@ -107,7 +107,8 @@ public final class Compiler implements MixinCompiler {
             skipped.addAll(leftOut.get(target));
             redefinitions.put(target, new Redefinition(write(outline.target()),
                     outline.companion().name.replace('/', '.'), write(outline.companion()), added, methods,
-                    outline.initializer(), outline.fields(), skipped, mixin.isRelaxed(target)));
+                    outline.initializer(), outline.fields(), outline.addedFields(), skipped,
+                    mixin.isRelaxed(target)));
         });
         rewriter = linked;
         session = mixin;

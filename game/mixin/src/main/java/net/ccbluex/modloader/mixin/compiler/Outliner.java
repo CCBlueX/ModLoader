@@ -60,10 +60,11 @@ final class Outliner {
      * @param initializer companion method holding what the mixins add to the static initializer, or null
      * @param fields name of every instance field the mixins add with an initializer, to the companion method that
      *               computes its first value for an object
+     * @param addedFields name of every field the mixins add
      * @param skipped what the mixins ask for that had to be left out, for the person loading the mod
      */
     record Outline(ClassNode target, ClassNode companion, List<String> interfaces, Map<String, MethodNode> methods,
-            @Nullable String initializer, Map<String, String> fields, List<String> skipped) {
+            @Nullable String initializer, Map<String, String> fields, List<String> addedFields, List<String> skipped) {
     }
 
     /**
@@ -149,8 +150,14 @@ final class Outliner {
 
         List<String> interfaces = new ArrayList<>(mixed.interfaces);
         interfaces.removeAll(baseline.interfaces);
+        Set<String> existing = new HashSet<>();
+        baseline.fields.forEach(field -> existing.add(field.name + field.desc));
+        List<String> addedFields = mixed.fields.stream()
+                .filter(field -> !existing.contains(field.name + field.desc))
+                .map(field -> field.name)
+                .toList();
         return new Outline(baseline, outliner.companion, interfaces, outliner.added, outliner.initializer,
-                outliner.fields, outliner.skipped);
+                outliner.fields, addedFields, outliner.skipped);
     }
 
     private static void workAroundJdk8376185(ClassNode redefined) {
