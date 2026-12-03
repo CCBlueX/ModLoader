@@ -262,6 +262,11 @@ Mixins:
   comes from another framework's language mod (KotlinLangForge on NeoForge) keeps kotlinx's services to its own
   loader, and LiquidBounce found no `Dispatchers.Main` (`Check failed` at its start). Counted as the game's, a
   call inside the mods' Kotlin linked to the game's copy (`AbstractMethodError ... NoReceiver.access$000`).
+- The same goes for a library a mod jar or its nested plain jar brings when the game's copy of one of its classes
+  lacks a member the mod's has (`ModClassLoader.preferOwn`): the jar's packages the game also has become mod-first,
+  except those a class under `net/minecraft` or `com/mojang` names, whose types the game shares. A client that ships
+  older OkHttp, okio or Typesafe Config otherwise gave a mod half its own library and half the client's
+  (`AbstractMethodError: okio.Okio.sink$default`). Gson stays the game's.
 - Native libraries and unloading (`Natives`, `game/native/src/refs.rs`, `game/native/src/os.rs`):
   - `refs.rs` wraps `NewGlobalRef`/`DeleteGlobalRef` via JVMTI `SetJNIFunctionTable` and tags each `ModClassLoader`
     on a dedicated JVMTI env to release leaked native global refs after `Natives.unloadLibraries` runs `JNI_OnUnload`.

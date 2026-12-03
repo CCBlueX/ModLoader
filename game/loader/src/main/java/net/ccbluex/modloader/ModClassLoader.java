@@ -3,6 +3,9 @@ package net.ccbluex.modloader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.lang.classfile.ClassFile;
+import java.lang.classfile.ClassModel;
+import java.lang.reflect.AccessFlag;
 import java.lang.module.Configuration;
 import java.lang.module.ModuleDescriptor;
 import java.lang.module.ModuleFinder;
@@ -10,18 +13,23 @@ import java.lang.module.ModuleReader;
 import java.lang.module.ModuleReference;
 import java.net.JarURLConnection;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.CodeSource;
 import java.security.cert.Certificate;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import net.ccbluex.modloader.mixin.MixinManager;
@@ -41,9 +49,18 @@ public final class ModClassLoader extends URLClassLoader {
         registerAsParallelCapable();
     }
 
+    /**
+     * Packages of a library the mods bring in a version the game's copy lacks members of, which the game's own code does
+     * not use: the game's copy would take the mods' place but for some classes of it, and break the rest.
+     */
+    private static final Set<String> ownPackages = ConcurrentHashMap.newKeySet();
+    /** Whether the game's own classes name a package, by package; see {@link #usedByGame}. */
+    private static final Map<String, Boolean> gamePackages = new ConcurrentHashMap<>();
+
     private final Path jar;
     private final Collection<Mod> mods;
     private final MixinManager mixins;
+    private final Set<String> own = new HashSet<>();
 
     ModClassLoader(String id, Path jar, Collection<Mod> mods, MixinManager mixins) throws IOException {
         super(id, new URL[] {jar.toUri().toURL()}, ModLoader.class.getClassLoader());
@@ -51,10 +68,90 @@ public final class ModClassLoader extends URLClassLoader {
         this.mods = mods;
         this.mixins = mixins;
         Jvm.trackClassLoader(this);
+        preferOwn(jar);
     }
 
-    void add(URL library) {
+    void add(URL library) throws IOException {
         addURL(library);
+        try {
+            preferOwn(Path.of(library.toURI()));
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException(e);
+        }
+    }
+
+    /** Takes the jar's packages from the mods first when the game has an older copy of the library, see {@link #ownPackages}. */
+    private void preferOwn(Path library) throws IOException {
+        ClassLoader game = getParent();
+        Set<String> shared = new HashSet<>();
+        boolean isOlder = false;
+        try (JarFile file = new JarFile(library.toFile())) {
+            for (JarEntry entry : (Iterable<JarEntry>) file.stream()::iterator) {
+                String path = entry.getName();
+                if (!path.endsWith(".class") || !path.contains("/") || path.startsWith("META-INF/")) {
+                    continue;
+                }
+                try (InputStream theirs = game.getResourceAsStream(path)) {
+                    if (theirs == null) {
+                        continue;
+                    }
+                    shared.add(path.substring(0, path.lastIndexOf('/')));
+                    isOlder |= !isOlder && lacks(theirs.readAllBytes(), file.getInputStream(entry).readAllBytes());
+                }
+            }
+        }
+        if (isOlder) {
+            shared.removeAll(usedByGame(shared));
+            own.addAll(shared);
+            ownPackages.addAll(shared);
+        }
+    }
+
+    /** Whether the game's class lacks a member the mod's class of the same name has. */
+    private static boolean lacks(byte[] theirs, byte[] ours) {
+        if (Arrays.equals(theirs, ours)) {
+            return false;
+        }
+        ClassModel game = ClassFile.of().parse(theirs);
+        Set<String> members = new HashSet<>();
+        game.methods().forEach(method -> members.add(method.methodName().stringValue() + method.methodType().stringValue()));
+        game.fields().forEach(field -> members.add(field.fieldName().stringValue() + ":" + field.fieldType().stringValue()));
+        ClassModel mod = ClassFile.of().parse(ours);
+        return mod.methods().stream().filter(method -> !method.flags().has(AccessFlag.PRIVATE))
+                .anyMatch(method -> !members.contains(method.methodName().stringValue() + method.methodType().stringValue()))
+                || mod.fields().stream().filter(field -> !field.flags().has(AccessFlag.PRIVATE))
+                        .anyMatch(field -> !members.contains(field.fieldName().stringValue() + ":" + field.fieldType().stringValue()));
+    }
+
+    /** The packages a class of the game itself (Minecraft's {@code net/minecraft} and {@code com/mojang}) names. */
+    private static Set<String> usedByGame(Set<String> packages) {
+        Set<String> unknown = new HashSet<>(packages);
+        unknown.removeAll(gamePackages.keySet());
+        if (!unknown.isEmpty()) {
+            Set<String> used = new HashSet<>(unknown);
+            URL game = ModClassLoader.class.getClassLoader().getResource("net/minecraft/server/MinecraftServer.class");
+            try {
+                if (game != null && game.openConnection() instanceof JarURLConnection connection) {
+                    used.clear();
+                    JarFile file = connection.getJarFile();
+                    for (JarEntry entry : (Iterable<JarEntry>) file.stream()::iterator) {
+                        String path = entry.getName();
+                        if (path.endsWith(".class")
+                                && (path.startsWith("net/minecraft/") || path.startsWith("com/mojang/"))) {
+                            String constants = new String(file.getInputStream(entry).readAllBytes(),
+                                    StandardCharsets.ISO_8859_1);
+                            unknown.stream().filter(pkg -> constants.contains(pkg + "/")).forEach(used::add);
+                        }
+                    }
+                }
+            } catch (IOException _) {
+                used.addAll(unknown);
+            }
+            unknown.forEach(pkg -> gamePackages.put(pkg, used.contains(pkg)));
+        }
+        Set<String> used = new HashSet<>();
+        packages.stream().filter(gamePackages::get).forEach(used::add);
+        return used;
     }
 
     /**
@@ -115,7 +212,9 @@ public final class ModClassLoader extends URLClassLoader {
     }
 
     public static boolean isModFirst(String name) {
-        return name.startsWith("kotlin/") || name.startsWith("kotlinx/");
+        int end = name.lastIndexOf('/');
+        return name.startsWith("kotlin/") || name.startsWith("kotlinx/")
+                || end > 0 && ownPackages.contains(name.substring(0, end));
     }
 
     @Override
@@ -172,6 +271,7 @@ public final class ModClassLoader extends URLClassLoader {
             } catch (IOException _) {
             }
         }
+        ownPackages.removeAll(own);
         super.close();
     }
 

@@ -1,0 +1,13 @@
+{
+  "date": "2026-12-03",
+  "change": "feat: own copy of older game libraries",
+  "tool": "omp",
+  "models": [
+    {
+      "model": "claude-opus-5-5",
+      "provider": "anthropic",
+      "tokens": { "input": 124, "cachedInput": 20760049, "cacheWrite": 170831, "output": 96232 },
+      "usd": 7.44
+    }
+  ]
+}
