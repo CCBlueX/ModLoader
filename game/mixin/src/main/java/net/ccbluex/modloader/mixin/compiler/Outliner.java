@@ -40,7 +40,10 @@ import org.objectweb.asm.tree.TypeInsnNode;
 import org.objectweb.asm.tree.VarInsnNode;
 import org.objectweb.asm.tree.analysis.Analyzer;
 import org.objectweb.asm.tree.analysis.AnalyzerException;
+import org.objectweb.asm.tree.analysis.BasicInterpreter;
+import org.objectweb.asm.tree.analysis.BasicValue;
 import org.objectweb.asm.tree.analysis.BasicVerifier;
+import org.objectweb.asm.tree.analysis.Frame;
 
 /**
  * Splits a mixed class into what the loaded class may become and a companion for the rest. A loaded class
@@ -52,6 +55,8 @@ import org.objectweb.asm.tree.analysis.BasicVerifier;
  * @agent claude-opus-5-5
  */
 final class Outliner {
+
+    private static final String OPERATION = "com/llamalad7/mixinextras/injector/wrapoperation/Operation";
 
     /**
      * @param target the baseline with its changed methods calling the companion
@@ -115,7 +120,7 @@ final class Outliner {
             int moved = outliner.companion.methods.size();
             try {
                 if (method.name.equals("<clinit>") && (isInitialized || before == null)) {
-                    outliner.initialize(before, method);
+                    outliner.initialize(before, method, mixed);
                     if (before != null) {
                         methods.add(before);
                     }
@@ -556,14 +561,17 @@ final class Outliner {
 
     /**
      * The class has run its static initializer. Mixin appends to it, so what it appended becomes a method
-     * for the loader to run once.
+     * for the loader to run once. A call it wraps whose value went into a field of the class has run already: the
+     * wrap runs then with the field's value as what the call returned, see {@link #unwrap}.
      */
-    private void initialize(@Nullable MethodNode before, MethodNode after) {
+    private void initialize(@Nullable MethodNode before, MethodNode after, ClassNode mixed) {
         int start = 0;
+        InsnList replays = new InsnList();
         if (before != null) {
             if (code(before, 0, before.instructions.size()).equals(code(after, 0, after.instructions.size()))) {
                 return;
             }
+            after = unwrap(mixed, after, replays);
             // What ran is everything before the return the baseline ends with; Mixin has to have kept it.
             int end = before.instructions.size() - 1;
             while (end > 0 && before.instructions.get(end).getOpcode() != Opcodes.RETURN) {
@@ -588,6 +596,7 @@ final class Outliner {
         appended.maxStack = after.maxStack;
         appended.maxLocals = after.maxLocals;
         copy(after, start, appended, baseline.name.replace('/', '.'));
+        appended.instructions.insert(replays);
         for (AbstractInsnNode instruction : appended.instructions) {
             // Only the class's own static initializer may set its final fields, and compiled code may have their
             // values built in.
@@ -605,6 +614,184 @@ final class Outliner {
         appended.name = "initialize$" + Integer.toHexString(code(appended, 0, appended.instructions.size()).hashCode());
         companion.methods.add(appended);
         initializer = appended.name;
+    }
+
+    /**
+     * The static initializer with each call that a mixin wraps and whose value goes into a field of the class put
+     * back, as it ran. For each, {@code replays} gets the code that computes the call's arguments and the wrap's
+     * handler, with an operation that answers the field's value: a handler that changes what the call made changes
+     * what the game holds, as Fabric API's handlers of the payload codecs do.
+     */
+    private MethodNode unwrap(ClassNode mixed, MethodNode after, InsnList replays) {
+        Frame<BasicValue>[] frames;
+        try {
+            frames = new Analyzer<>(new BasicInterpreter()).analyze(mixed.name, after);
+        } catch (AnalyzerException _) {
+            return after;
+        }
+        MethodNode unwrapped = new MethodNode(after.access, after.name, after.desc, null, null);
+        unwrapped.maxStack = after.maxStack;
+        unwrapped.maxLocals = after.maxLocals;
+        Map<AbstractInsnNode, AbstractInsnNode> copies = new HashMap<>();
+        Map<LabelNode, LabelNode> labels = new HashMap<>();
+        AbstractInsnNode[] code = after.instructions.toArray();
+        for (AbstractInsnNode instruction : code) {
+            if (instruction instanceof LabelNode label) {
+                labels.put(label, new LabelNode());
+            }
+        }
+        for (TryCatchBlockNode block : after.tryCatchBlocks) {
+            unwrapped.tryCatchBlocks.add(new TryCatchBlockNode(
+                    labels.get(block.start), labels.get(block.end), labels.get(block.handler), block.type));
+        }
+        for (int i = 0; i < code.length; i++) {
+            int handler = next(code, i);
+            int put = handler < 0 ? -1 : next(code, handler);
+            if (put >= 0 && code[put].getOpcode() == Opcodes.CHECKCAST) {
+                put = next(code, put);
+            }
+            MethodInsnNode original = put < 0 ? null : wrapped(mixed, code[i], code[handler], code[put]);
+            List<Integer> spilled = original == null ? List.of() : spilled(code, i, Type.getArgumentCount(original.desc));
+            int first = spilled == null ? i : spilled.isEmpty() ? i : spilled.getFirst();
+            while (original != null && first > 0 && (frames[first] == null || frames[first].getStackSize() > 0)) {
+                first--;
+            }
+            if (original == null || spilled == null || !isPure(code, first, i)) {
+                AbstractInsnNode copy = code[i].clone(labels);
+                copies.put(code[i], copy);
+                unwrapped.instructions.add(copy);
+                continue;
+            }
+            InvokeDynamicInsnNode operation = (InvokeDynamicInsnNode) code[i];
+            FieldInsnNode field = (FieldInsnNode) code[put];
+            Handle bridge = (Handle) operation.bsmArgs[1];
+            MethodNode value = new MethodNode(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC,
+                    "value$" + field.name + "$" + companion.methods.size(), bridge.getDesc(), null, null);
+            value.instructions.add(new FieldInsnNode(Opcodes.GETSTATIC, field.owner, field.name, field.desc));
+            box(Type.getType(field.desc), value.instructions);
+            value.instructions.add(new InsnNode(Opcodes.ARETURN));
+            value = recompute(value);
+            companion.methods.add(value);
+
+            Map<LabelNode, LabelNode> sliced = new HashMap<>();
+            for (int j = first; j < i; j++) {
+                if (code[j] instanceof LabelNode label) {
+                    sliced.put(label, new LabelNode());
+                }
+            }
+            for (int j = first; j < i; j++) {
+                if (!(code[j] instanceof LineNumberNode) && !(code[j] instanceof FrameNode)) {
+                    replays.add(code[j].clone(sliced));
+                }
+            }
+            Object[] arguments = operation.bsmArgs.clone();
+            arguments[1] = new Handle(Opcodes.H_INVOKESTATIC, companion.name, value.name, value.desc, false);
+            replays.add(new InvokeDynamicInsnNode(operation.name, operation.desc, operation.bsm, arguments));
+            replays.add(code[handler].clone(Map.of()));
+            replays.add(new InsnNode(Type.getType(field.desc).getSize() == 2 ? Opcodes.POP2 : Opcodes.POP));
+
+            // MixinExtras put the arguments into variables for the operation; as it ran, they stay on the stack.
+            spilled.forEach(index -> unwrapped.instructions.remove(copies.get(code[index])));
+            unwrapped.instructions.add(original.clone(Map.of()));
+            i = handler;
+        }
+        return unwrapped;
+    }
+
+    /** The index of the next instruction after {@code i} that is not a label, line or frame, else -1. */
+    private static int next(AbstractInsnNode[] code, int i) {
+        for (int j = i + 1; j < code.length; j++) {
+            if (code[j].getOpcode() >= 0) {
+                return j;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * The indexes of the stores and loads right before {@code operation} that move a call's {@code count} arguments
+     * through variables, in order; empty when there are none, null when the code before it is not that.
+     */
+    private static @Nullable List<Integer> spilled(AbstractInsnNode[] code, int operation, int count) {
+        List<Integer> found = new ArrayList<>();
+        for (int i = operation - 1; i >= 0 && found.size() < 2 * count; i--) {
+            if (code[i].getOpcode() < 0) {
+                continue;
+            }
+            boolean isLoad = found.size() < count;
+            if (!(code[i] instanceof VarInsnNode variable)
+                    || (variable.getOpcode() >= Opcodes.ISTORE) == isLoad) {
+                return found.isEmpty() ? List.of() : null;
+            }
+            found.addFirst(i);
+        }
+        return found.size() == 2 * count ? found : found.isEmpty() ? List.of() : null;
+    }
+
+    /**
+     * The call a MixinExtras operation made of {@code operation} stands for, when the handler after it is called
+     * with the call's arguments and the operation, and its value goes into a static field of the class; else null.
+     */
+    private static @Nullable MethodInsnNode wrapped(
+            ClassNode mixed, AbstractInsnNode operation, AbstractInsnNode handler, AbstractInsnNode put) {
+        if (!(operation instanceof InvokeDynamicInsnNode dynamic
+                && Type.getArgumentCount(dynamic.desc) == 0
+                && Type.getReturnType(dynamic.desc).getInternalName().equals(OPERATION)
+                && dynamic.bsmArgs.length > 1 && dynamic.bsmArgs[1] instanceof Handle bridge
+                && handler instanceof MethodInsnNode call
+                && call.getOpcode() == Opcodes.INVOKESTATIC && call.owner.equals(mixed.name)
+                && put instanceof FieldInsnNode field
+                && field.getOpcode() == Opcodes.PUTSTATIC && field.owner.equals(mixed.name))) {
+            return null;
+        }
+        Type[] handled = Type.getArgumentTypes(call.desc);
+        if (handled.length == 0 || !handled[handled.length - 1].getInternalName().equals(OPERATION)) {
+            return null;
+        }
+        Type[] arguments = Arrays.copyOf(handled, handled.length - 1);
+        MethodNode body = mixed.methods.stream()
+                .filter(method -> method.name.equals(bridge.getName()) && method.desc.equals(bridge.getDesc()))
+                .findFirst().orElse(null);
+        if (body == null) {
+            return null;
+        }
+        for (AbstractInsnNode instruction : body.instructions) {
+            if (instruction instanceof MethodInsnNode original && original.getOpcode() == Opcodes.INVOKESTATIC
+                    && Arrays.equals(Type.getArgumentTypes(original.desc), arguments)) {
+                return original;
+            }
+        }
+        return null;
+    }
+
+    /** Whether the code from {@code start} to {@code end} only computes values: it sets nothing and jumps nowhere. */
+    private static boolean isPure(AbstractInsnNode[] code, int start, int end) {
+        for (int i = start; i < end; i++) {
+            int opcode = code[i].getOpcode();
+            if (opcode == Opcodes.PUTSTATIC || opcode == Opcodes.PUTFIELD || code[i] instanceof JumpInsnNode
+                    || code[i] instanceof TableSwitchInsnNode || code[i] instanceof LookupSwitchInsnNode
+                    || opcode >= Opcodes.IRETURN && opcode <= Opcodes.RETURN || opcode == Opcodes.ATHROW) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void box(Type type, InsnList code) {
+        if (type.getSort() < Type.ARRAY) {
+            Type boxed = switch (type.getSort()) {
+                case Type.BOOLEAN -> Type.getType(Boolean.class);
+                case Type.CHAR -> Type.getType(Character.class);
+                case Type.BYTE -> Type.getType(Byte.class);
+                case Type.SHORT -> Type.getType(Short.class);
+                case Type.INT -> Type.getType(Integer.class);
+                case Type.FLOAT -> Type.getType(Float.class);
+                case Type.LONG -> Type.getType(Long.class);
+                default -> Type.getType(Double.class);
+            };
+            code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, boxed.getInternalName(), "valueOf",
+                    Type.getMethodDescriptor(boxed, type), false));
+        }
     }
 
     /** Copies the instructions from this index on, with the try blocks that lie within them. */

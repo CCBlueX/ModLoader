@@ -128,7 +128,9 @@ together with the mod's, as they would have at startup. Unloading the mod puts t
    there, and the values of a mod's fields go with the mod when it unloads.
 4. A mixin that overrides a method its target only inherits, changes a constructor before the `super(...)` call, or
    appends code to a static initializer that sets a final field: the mod is refused with the reason. A change inside
-   a static initializer has nothing left to change; it is left out and `load` says so.
+   a static initializer that ran has nothing left to change; it is left out and `load` says so. A `@WrapOperation`
+   there whose value went into a field of the class still runs, with the field's value as what the call returned, so a
+   handler that changes the object it got changes the one the game holds (Fabric API's payload codecs).
 5. An interface a mixin adds is seen by the code of the loaded mods, not by the game: the game's own `instanceof`
    stays false. In the same way an access widener cannot make a class extendable.
 6. Some native libraries cannot be initialized a second time in the same process: Chromium Embedded Framework

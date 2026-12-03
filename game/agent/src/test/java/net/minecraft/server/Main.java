@@ -8,6 +8,7 @@ import java.util.function.Supplier;
 import net.minecraft.world.Bookshelf;
 import net.minecraft.world.Counter;
 import net.minecraft.world.Label;
+import net.minecraft.world.Ledger;
 import net.minecraft.world.Vault;
 
 /**
@@ -16,6 +17,7 @@ import net.minecraft.world.Vault;
  *
  * @agent claude-fable-5-2
  * @agent gemini-4-neon
+ * @agent claude-opus-5-5
  */
 public final class Main {
 
@@ -24,6 +26,8 @@ public final class Main {
     public static Vault vault = new Vault();
 
     public static Label label = new Label(1, "first");
+
+    public static StringBuilder ledger = Ledger.ENTRIES;
 
     private static final MinecraftServer SERVER = new MinecraftServer();
 
@@ -46,6 +50,7 @@ public final class Main {
                     case "describe" -> counter.describe();
                     case "new" -> (counter = new Counter("second")).describe();
                     case "label" -> (label = new Label(2, "second")).text();
+                    case "ledger" -> ledger;
                     case "shelve" -> new Bookshelf().put("book");
                     case "hook" -> hook == null ? "no hook" : hook.get();
                     case "server" -> {

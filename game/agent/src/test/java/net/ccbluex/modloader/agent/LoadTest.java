@@ -129,6 +129,7 @@ class LoadTest {
     void mixesIntoLoadedClassAndBack() throws Exception {
         assertEquals("1", send("tick"));
         assertEquals("2", send("tick"));
+        assertEquals("ledger", send("ledger"));
 
         // Outside its framework an injector without target is left out too, rather than refusing the mod.
         String loaded = """
@@ -137,6 +138,8 @@ class LoadTest {
                   left out: mixed.mixin.VaultMixin.closedBefore, which finds no target in net.minecraft.world.Vault""";
         assertEquals(loaded, cli("load", System.getProperty("mixed.jar")));
         assertEquals("mixed loaded", gameOutput.readLine());
+        // A wrap of a call in a static initializer that ran changes the object the game holds.
+        assertEquals("ledger signed by ledger", send("ledger"));
         // The redirected private step counts double, then the injection cancels at three.
         assertEquals("4", send("tick"));
         assertEquals("-1", send("tick"));

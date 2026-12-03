@@ -27,6 +27,7 @@ dependencies {
 
     "modCompileOnly"(project(":api"))
     "modCompileOnly"(libs.mixin)
+    "modCompileOnly"(libs.mixinextras)
 
     // The game the tests load mods into has Gson and Guava, as Minecraft does.
     testRuntimeOnly(libs.gson)
