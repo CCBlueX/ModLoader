@@ -262,11 +262,16 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
             for (Mod mod : loaded) {
                 // Libraries look their services up through the thread's class loader, which is the game's.
                 thread.setContextClassLoader(mod.classLoader);
+                if (!mod.file.startsAsModule()) {
+                    Natives.refreshMainDispatcher(mod.classLoader);
+                }
                 mod.startInFramework().forEach(skipped -> notes.add("left out: " + skipped));
             }
             for (Mod mod : loaded) {
-                thread.setContextClassLoader(mod.classLoader);
-                Natives.refreshMainDispatcher(mod.classLoader);
+                if (mod.file.startsAsModule()) {
+                    thread.setContextClassLoader(mod.classLoader);
+                    Natives.refreshMainDispatcher(mod.classLoader);
+                }
             }
             for (Mod mod : loaded) {
                 thread.setContextClassLoader(mod.classLoader);

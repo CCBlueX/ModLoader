@@ -8,6 +8,7 @@ import java.util.List;
  * A mod jar as its framework describes it.
  *
  * @agent claude-fable-5-2
+ * @agent claude-opus-5-5
  */
 public abstract class ModFile {
 
@@ -37,6 +38,11 @@ public abstract class ModFile {
 
     /** Whether {@link #start} would run anything. */
     public abstract boolean hasEntrypoints();
+
+    /** Whether {@link #start} turns the mod into a module, before which no class of it may load. */
+    public boolean startsAsModule() {
+        return false;
+    }
 
     /**
      * Makes the mod known to the framework before its mixins apply, which may already ask the framework about

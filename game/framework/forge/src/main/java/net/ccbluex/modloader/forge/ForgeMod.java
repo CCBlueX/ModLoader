@@ -9,7 +9,10 @@ import net.ccbluex.modloader.Framework;
 import net.ccbluex.modloader.ModClassLoader;
 import net.ccbluex.modloader.TomlModFile;
 
-/** @agent claude-fable-5-2 */
+/**
+ * @agent claude-fable-5-2
+ * @agent claude-opus-5-5
+ */
 final class ForgeMod extends TomlModFile {
 
     private final List<String> mixinConfigs;
@@ -28,6 +31,11 @@ final class ForgeMod extends TomlModFile {
     @Override
     public List<String> mixinConfigs() {
         return mixinConfigs;
+    }
+
+    @Override
+    public boolean startsAsModule() {
+        return true;
     }
 
     @Override

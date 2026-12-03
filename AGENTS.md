@@ -277,7 +277,9 @@ Mixins:
     SIGSEGV at process exit.
   - `SharedClassLoader` hides `META-INF/services/kotlinx.coroutines.internal.MainDispatcherFactory` so `Knot` never
     inserts a mod's factory into its `SystemDictionary` (which pins the `ModClassLoader` permanently);
-    `Natives.refreshMainDispatcher` installs it via `ModClassLoader` instead. On unload, `Natives.cleanKotlin`
+    `Natives.refreshMainDispatcher` installs it via `ModClassLoader` instead, before the mod's framework entrypoints
+    (Kotlin mods use `Dispatchers.Main` there, and after an unload `cleanKotlin` left the missing dispatcher), except
+    for a mod whose `ModFile.startsAsModule` (Forge), where it waits for `startInFramework`. On unload, `Natives.cleanKotlin`
     removes `kotlin-reflect`'s `ClassValue` entries from non-mod classes via `ClassValue.remove` before calling
     `CachesKt.clearCaches()`, which otherwise leaves `SoftReference<ConcurrentHashMap>` entries pinned in
     `Class.classValueMap.cacheArray`.
