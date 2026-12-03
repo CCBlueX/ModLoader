@@ -57,14 +57,16 @@ public final class ModClassLoader extends URLClassLoader {
     /** Whether the game's own classes name a package, by package; see {@link #usedByGame}. */
     private static final Map<String, Boolean> gamePackages = new ConcurrentHashMap<>();
 
+    private final ModFile file;
     private final Path jar;
     private final Collection<Mod> mods;
     private final MixinManager mixins;
     private final Set<String> own = new HashSet<>();
 
-    ModClassLoader(String id, Path jar, Collection<Mod> mods, MixinManager mixins) throws IOException {
-        super(id, new URL[] {jar.toUri().toURL()}, ModLoader.class.getClassLoader());
-        this.jar = jar;
+    ModClassLoader(ModFile file, Collection<Mod> mods, MixinManager mixins) throws IOException {
+        super(file.id, new URL[] {file.path.toUri().toURL()}, ModLoader.class.getClassLoader());
+        this.file = file;
+        this.jar = file.path;
         this.mods = mods;
         this.mixins = mixins;
         Jvm.trackClassLoader(this);
@@ -306,7 +308,7 @@ public final class ModClassLoader extends URLClassLoader {
                 return loaded;
             }
             try (InputStream in = resource.openStream()) {
-                byte[] bytes = mixins.rewrite(this, in.readAllBytes());
+                byte[] bytes = mixins.rewrite(this, file.adapt(this, in.readAllBytes()));
                 CodeSource source = new CodeSource(jar.toUri().toURL(), (Certificate[]) null);
                 return defineClass(name, bytes, 0, bytes.length, source);
             } catch (IOException e) {

@@ -36,6 +36,10 @@ public abstract class ModFile {
         return List.of();
     }
 
+    public byte[] adapt(ClassLoader loader, byte[] modClass) {
+        return modClass;
+    }
+
     /** Whether {@link #start} would run anything. */
     public abstract boolean hasEntrypoints();
 

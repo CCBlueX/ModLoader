@@ -316,7 +316,7 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
      * library joins the mod's class path.
      */
     private Mod open(ModFile file, List<Mod> loaded) throws IOException {
-        Mod mod = new Mod(this, file, new ModClassLoader(file.id, file.path, mods.values(), mixins), isResident(file));
+        Mod mod = new Mod(this, file, new ModClassLoader(file, mods.values(), mixins), isResident(file));
         loaded.add(mod);
         for (String entry : file.nestedJars()) {
             Path nested = extract(file.path, entry);

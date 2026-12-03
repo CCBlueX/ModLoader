@@ -100,6 +100,11 @@ quilt or forge, another session's game test included.
   (`RuntimeModContainer`).
 - `ModFile.start` runs before any class of the mod loads: Forge turns the mod into a module of its own layer, which
   a loaded class forbids.
+- `ModFile.adapt` rewrites every class of the mod before `Rewriter`, also in a game without the framework: a call
+  the framework refuses once the game runs goes to the adapter instead. `KeyMappings` takes Fabric API's
+  `KeyMappingHelper.registerKeyMapping` ("GameOptions has already been initialised"): the key joins
+  `Options.keyMappings` with its key from `options.txt`, and `FabricMod.stop` takes it out of there and
+  `KeyMapping.ALL` again. It uses the JDK's `java.lang.classfile`; the loader has no ASM.
 - `Framework.hasClass` instead of `Class.forName` for client classes: Forge throws a `RuntimeException` for them on
   a dedicated server.
 - Mojang names for the game (`net.minecraft.client.Minecraft`, `net.minecraft.server.Main`) are used as strings;

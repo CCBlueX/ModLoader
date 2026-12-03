@@ -32,6 +32,7 @@ final class FabricMod extends ModFile {
     private final JsonObject json;
     /** The jars Knot was told to take classes from, null before {@link #register} and in a game without Knot. */
     private URL @Nullable [] jars;
+    private @Nullable ClassLoader loader;
 
     FabricMod(Framework framework, Path path, JsonObject json) {
         super(framework, path, json.get("id").getAsString());
@@ -102,6 +103,14 @@ final class FabricMod extends ModFile {
         if (jars != null) {
             Knot.show(jars, false);
         }
+        if (loader != null) {
+            KeyMappings.remove(loader);
+        }
+    }
+
+    @Override
+    public byte[] adapt(ClassLoader loader, byte[] modClass) {
+        return KeyMappings.adapt(loader, modClass);
     }
 
     private static boolean hasModList() {
@@ -113,6 +122,7 @@ final class FabricMod extends ModFile {
      */
     @Override
     public void start(ModClassLoader loader) {
+        this.loader = loader;
         List<RuntimeException> failures = new ArrayList<>();
         run("main", ModInitializer.class, ModInitializer::onInitialize, loader, failures);
         if (FabricLoader.getInstance().getEnvironmentType() == EnvType.CLIENT) {

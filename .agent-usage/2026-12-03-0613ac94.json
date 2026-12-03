@@ -1,0 +1,13 @@
+{
+  "date": "2026-12-03",
+  "change": "feat: key mappings of loaded fabric mods",
+  "tool": "omp",
+  "models": [
+    {
+      "model": "claude-opus-5-5",
+      "provider": "anthropic",
+      "tokens": { "input": 378, "cachedInput": 46761958, "cacheWrite": 351433, "output": 116610 },
+      "usd": 14.50
+    }
+  ]
+}

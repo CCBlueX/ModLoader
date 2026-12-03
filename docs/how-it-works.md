@@ -86,6 +86,10 @@ layer's cancelling hook does that method's work itself.
 
 A mod built for a framework the game lacks runs its mixins and its `RuntimeMod`; with neither it is refused.
 
+Fabric API refuses a key mapping once the game's options exist, which is where most Fabric mods register theirs.
+A key a loaded mod registers through `KeyMappingHelper` joins the game's controls with the key `options.txt` has
+for it, and leaves them again when the mod unloads.
+
 ## Fabric in a game without it
 
 A Fabric mod that depends on Fabric Loader, Fabric API or Fabric Language Kotlin brings them into a game without
