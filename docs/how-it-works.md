@@ -122,7 +122,10 @@ together with the mod's, as they would have at startup. Unloading the mod puts t
    event of the start, such as its commands when the server starts.
 2. Assets and data: the jar is not added to the resource packs.
 3. A field a mixin adds gets its initializer on the first read on objects that existed before, when the initializer
-   reads nothing but the object; otherwise it starts at zero or null there.
+   reads nothing but the object. The same goes for a handler injected at the end of a constructor that sets such a
+   field without reading the constructor's arguments: it runs then, once, for that object, as Fabric API's
+   networking does for a connection that was open before Fabric came in. Otherwise the field starts at zero or null
+   there, and the values of a mod's fields go with the mod when it unloads.
 4. A mixin that overrides a method its target only inherits, changes a constructor before the `super(...)` call, or
    appends code to a static initializer that sets a final field: the mod is refused with the reason. A change inside
    a static initializer has nothing left to change; it is left out and `load` says so.

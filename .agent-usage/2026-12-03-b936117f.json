@@ -1,0 +1,13 @@
+{
+  "date": "2026-12-03",
+  "change": "fix: constructor handlers on existing objects",
+  "tool": "omp",
+  "models": [
+    {
+      "model": "claude-opus-5-5",
+      "provider": "anthropic",
+      "tokens": { "input": 8, "cachedInput": 1006953, "cacheWrite": 3912, "output": 4643 },
+      "usd": 0.33
+    }
+  ]
+}

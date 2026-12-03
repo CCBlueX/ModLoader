@@ -171,8 +171,9 @@ final class Outliner {
 
     /**
      * An object that existed before the mixins never ran the initializers of the fields they add, which Mixin put
-     * into every constructor that calls super. Each one that only reads the object becomes a companion method from
-     * the object to the value, which Linker runs on the first read instead.
+     * into every constructor that calls super, nor the handlers they inject at its end. Each initializer that only
+     * reads the object, and each such handler that sets an added field without reading the constructor's arguments,
+     * becomes a companion method from the object to the value, which Linker runs on the first read instead.
      */
     private void initializeFields(ClassNode mixed) {
         Set<String> existing = new HashSet<>();
@@ -208,9 +209,82 @@ final class Outliner {
                     start = i + 1;
                 }
             }
+            for (int i = cut + 1; i < code.length; i++) {
+                if (code[i] instanceof MethodInsnNode call && call.owner.equals(mixed.name)) {
+                    handlerFields(mixed, call, existing);
+                }
+            }
             // Mixin puts the same initializers into every constructor that calls super.
             return;
         }
+    }
+
+    private void handlerFields(ClassNode mixed, MethodInsnNode call, Set<String> existing) {
+        Type[] arguments = Type.getArgumentTypes(call.desc);
+        if (!call.name.startsWith("handler$") || arguments.length == 0
+                || !arguments[arguments.length - 1].getInternalName()
+                        .equals("org/spongepowered/asm/mixin/injection/callback/CallbackInfo")) {
+            return;
+        }
+        MethodNode handler = mixed.methods.stream()
+                .filter(method -> method.name.equals(call.name) && method.desc.equals(call.desc))
+                .findFirst().orElse(null);
+        if (handler == null || (handler.access & Opcodes.ACC_STATIC) != 0) {
+            return;
+        }
+        int firstArgument = 1;
+        int callbackInfo = 1;
+        for (int i = 0; i < arguments.length - 1; i++) {
+            callbackInfo += arguments[i].getSize();
+        }
+        List<FieldInsnNode> puts = new ArrayList<>();
+        for (AbstractInsnNode instruction : handler.instructions) {
+            if (instruction instanceof VarInsnNode variable && variable.var >= firstArgument
+                    && variable.var < callbackInfo) {
+                return;
+            }
+            if (instruction instanceof FieldInsnNode put && put.getOpcode() == Opcodes.PUTFIELD
+                    && put.owner.equals(mixed.name) && !existing.contains(put.name + put.desc)
+                    && !fields.containsKey(put.name)) {
+                puts.add(put);
+            }
+        }
+        for (FieldInsnNode put : puts) {
+            if (fields.containsKey(put.name)) {
+                continue;
+            }
+            MethodNode value = new MethodNode(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC,
+                    put.name + "$" + companion.methods.size(), "(L" + baseline.name + ";)" + put.desc, null, null);
+            value.instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+            for (int i = 0; i < arguments.length - 1; i++) {
+                value.instructions.add(zero(arguments[i]));
+            }
+            String info = arguments[arguments.length - 1].getInternalName();
+            value.instructions.add(new TypeInsnNode(Opcodes.NEW, info));
+            value.instructions.add(new InsnNode(Opcodes.DUP));
+            value.instructions.add(new LdcInsnNode("<init>"));
+            value.instructions.add(new InsnNode(Opcodes.ICONST_0));
+            value.instructions.add(new MethodInsnNode(Opcodes.INVOKESPECIAL, info, "<init>", "(Ljava/lang/String;Z)V"));
+            value.instructions.add(call.clone(Map.of()));
+            value.instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+            value.instructions.add(new FieldInsnNode(Opcodes.GETFIELD, put.owner, put.name, put.desc));
+            value.instructions.add(new InsnNode(Type.getType(put.desc).getOpcode(Opcodes.IRETURN)));
+            value.maxStack = callbackInfo + 4;
+            value.maxLocals = 1;
+            value = recompute(value);
+            companion.methods.add(value);
+            fields.put(put.name, value.name);
+        }
+    }
+
+    private static AbstractInsnNode zero(Type type) {
+        return switch (type.getSort()) {
+            case Type.LONG -> new InsnNode(Opcodes.LCONST_0);
+            case Type.FLOAT -> new InsnNode(Opcodes.FCONST_0);
+            case Type.DOUBLE -> new InsnNode(Opcodes.DCONST_0);
+            case Type.OBJECT, Type.ARRAY -> new InsnNode(Opcodes.ACONST_NULL);
+            default -> new InsnNode(Opcodes.ICONST_0);
+        };
     }
 
     /** The code from {@code start} to the put as a method, null when it does more than compute from the object. */

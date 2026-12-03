@@ -141,7 +141,7 @@ class LoadTest {
         assertEquals("-1", send("tick"));
         // Accessor, invoker, added interface, added field counted by a lambda, added static with initializer.
         // Then the private members of Vault the mod was compiled against as public: 42 read, 43 written.
-        assertEquals("4 1 first:2:102 true 43 1", send("hook"));
+        assertEquals("4 1 first:2:102:made1 true 43 1", send("hook"));
         // A constructor injection, and a field initializer the counter that existed before never ran.
         assertEquals("created second as number 2 with history [second]", send("new"));
         assertEquals("second:0", gameOutput.readLine());
@@ -152,7 +152,7 @@ class LoadTest {
         cli("load", System.getProperty("example.jar"));
         assertEquals("[example] loaded", gameOutput.readLine());
         assertEquals("2", send("tick"));
-        assertEquals("2 1 second:1:103 true 44 2", send("hook"));
+        assertEquals("2 1 second:1:103:made2 true 44 2", send("hook"));
 
         assertEquals("unloaded mixed", cli("unload", "mixed"));
         assertEquals("mixed unloaded", gameOutput.readLine());
@@ -162,7 +162,7 @@ class LoadTest {
         assertEquals(loaded, cli("load", System.getProperty("mixed.jar")));
         assertEquals("mixed loaded", gameOutput.readLine());
         assertEquals("-1", send("tick"));
-        assertEquals("3 1 second:1:101 true 45 3", send("hook"));
+        assertEquals("3 1 second:1:101:made2 true 45 3", send("hook"));
         assertEquals("shelved book", send("shelve"));
         assertEquals("[rare book] on a bookshelf of the mod", gameOutput.readLine());
     }

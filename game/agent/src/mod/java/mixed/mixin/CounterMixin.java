@@ -16,7 +16,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
  * One of each thing a loaded class cannot take as it is: handler methods, fields with and without an
- * initializer, a static with one, an interface, a lambda, a constructor injection, an enum switch.
+ * initializer, a field a constructor injection sets, a static with one, an interface, a lambda, a constructor
+ * injection, an enum switch.
  *
  * @agent claude-fable-5-2
  * @agent claude-opus-5-5
@@ -42,6 +43,9 @@ abstract class CounterMixin implements Named {
 
     @Unique
     private final List<String> history = new ArrayList<>();
+
+    @Unique
+    private String origin;
 
     @Shadow
     abstract int step();
@@ -71,8 +75,13 @@ abstract class CounterMixin implements Named {
         System.out.println("created " + name + " as number " + created + " with history " + history);
     }
 
+    @Inject(method = "<init>", at = @At("RETURN"))
+    private void markOrigin(CallbackInfo info) {
+        origin = "made" + created;
+    }
+
     @Override
     public String modName() {
-        return name + ":" + ticks + ":" + total;
+        return name + ":" + ticks + ":" + total + ":" + origin;
     }
 }
