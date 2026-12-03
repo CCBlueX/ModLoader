@@ -1,8 +1,12 @@
 package net.ccbluex.modloader;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
@@ -77,10 +81,10 @@ final class Loading implements InvocationHandler, AutoCloseable {
     }
 
     /**
-     * Builds the open screen's widgets again, on the game thread after the mixins of mods that went are out: those
-     * built while the mods were in keep what their mixins added until the screen is built again.
+     * Takes the widgets of mods that go out of the open screen, on the game thread: those a mixin added while the
+     * screen opened, and the game's widgets whose actions are the mods' code.
      */
-    static void rebuildScreen() {
+    static void dropWidgets(Set<ClassLoader> loaders) {
         if (!Instance.isClient()) {
             return;
         }
@@ -90,15 +94,40 @@ final class Loading implements InvocationHandler, AutoCloseable {
             Object minecraft = type.getMethod("getInstance").invoke(null);
             Object gui = minecraft == null ? null : type.getField("gui").get(minecraft);
             Object screen = gui == null ? null : gui.getClass().getMethod("screen").invoke(gui);
-            if (screen != null) {
-                Method rebuild = Class.forName("net.minecraft.client.gui.screens.Screen", false, game)
-                        .getDeclaredMethod("rebuildWidgets");
-                rebuild.setAccessible(true);
-                rebuild.invoke(screen);
+            if (screen == null) {
+                return;
+            }
+            Class<?> screenType = Class.forName("net.minecraft.client.gui.screens.Screen", false, game);
+            for (String name : List.of("children", "narratables", "renderables")) {
+                Field field = screenType.getDeclaredField(name);
+                field.setAccessible(true);
+                ((List<?>) field.get(screen)).removeIf(widget -> isOf(widget, loaders));
             }
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             e.printStackTrace();
         }
+    }
+
+    private static boolean isOf(Object widget, Set<ClassLoader> loaders) {
+        if (loaders.contains(widget.getClass().getClassLoader())) {
+            return true;
+        }
+        for (Class<?> type = widget.getClass(); type != null; type = type.getSuperclass()) {
+            for (Field field : type.getDeclaredFields()) {
+                if (Modifier.isStatic(field.getModifiers()) || field.getType().isPrimitive()) {
+                    continue;
+                }
+                try {
+                    field.setAccessible(true);
+                    Object value = field.get(widget);
+                    if (value != null && loaders.contains(value.getClass().getClassLoader())) {
+                        return true;
+                    }
+                } catch (IllegalAccessException | RuntimeException _) {
+                }
+            }
+        }
+        return false;
     }
 
     @Override

@@ -482,7 +482,6 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
         going.forEach(mod -> mods.remove(mod.id(), mod));
         if (hasMixins(going)) {
             applyMixins();
-            Loading.rebuildScreen();
         } else if (mods.isEmpty()) {
             mixins.clear();
         }
@@ -490,6 +489,7 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
         for (Mod mod : going) {
             loaders.add(mod.classLoader);
         }
+        Loading.dropWidgets(loaders);
         Natives.removeShutdownHooks(loaders);
         Natives.cleanThreads(loaders, ModLoader.class.getClassLoader().getParent());
         Natives.cleanExecutors(loaders);
