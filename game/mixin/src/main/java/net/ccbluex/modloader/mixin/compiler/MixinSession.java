@@ -23,6 +23,7 @@ import org.spongepowered.asm.mixin.extensibility.IMixinConfig;
 import org.spongepowered.asm.mixin.injection.invoke.arg.ArgsClassGenerator;
 import org.spongepowered.asm.mixin.transformer.Config;
 import org.spongepowered.asm.mixin.transformer.IMixinTransformer;
+import org.spongepowered.asm.mixin.injection.InjectionPoint;
 import org.spongepowered.asm.mixin.transformer.ext.Extensions;
 import org.spongepowered.asm.mixin.transformer.meta.MixinMerged;
 import org.spongepowered.asm.service.MixinService;
@@ -118,6 +119,8 @@ final class MixinSession {
             nextIndex.setAccessible(true);
             nextIndex.setInt(((Extensions) transformer.getExtensions()).getGenerator(ArgsClassGenerator.class),
                     1_000_001);
+            ((Extensions) transformer.getExtensions()).add(new ReplacedCall.Nodes());
+            InjectionPoint.register(ReplacedCall.BeforeCall.class, "MODLOADER");
             Field processor = transformer.getClass().getDeclaredField("processor");
             processor.setAccessible(true);
             Object mixinProcessor = processor.get(transformer);

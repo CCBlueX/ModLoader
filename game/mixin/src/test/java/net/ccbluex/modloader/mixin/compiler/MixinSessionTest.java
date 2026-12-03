@@ -43,6 +43,11 @@ class MixinSessionTest {
 
         /** @param replacements owner, in, replaced and by of each {@link Framework.Replacement}, one after the other */
         Session(String... replacements) throws Exception {
+            this(name -> null, replacements);
+        }
+
+        /** @param classes bytes of a class as the game loaded it */
+        Session(Function<String, byte[]> classes, String... replacements) throws Exception {
             List<URL> classPath = new ArrayList<>();
             for (String entry : System.getProperty("java.class.path").split(File.pathSeparator)) {
                 classPath.add(new File(entry).toURI().toURL());
@@ -56,8 +61,7 @@ class MixinSessionTest {
             Constructor<?> constructor = loader.loadClass(MixinSession.class.getName())
                     .getDeclaredConstructor(Function.class, Function.class, boolean.class, List.class);
             constructor.setAccessible(true);
-            session = constructor.newInstance((Function<String, byte[]>) name -> null,
-                    (Function<String, byte[]>) name -> null, false, replaced);
+            session = constructor.newInstance((Function<String, byte[]>) name -> null, classes, false, replaced);
         }
 
         @SuppressWarnings("unchecked")
@@ -208,6 +212,21 @@ class MixinSessionTest {
         assertEquals(2, type.getMethod("offset", String.class).invoke(counter, "ab"));
         assertEquals(-10, type.getMethod("scale", int.class).invoke(counter, -5));
         assertEquals(3, type.getMethod("scale", String.class).invoke(counter, "abc"));
+    }
+
+    @Test
+    void injectsAtCallsTheGamesMixinsReplaced() throws Throwable {
+        Session game = new Session();
+        game.call("add", "game", "game.mixins.json", false, FabricUtil.COMPATIBILITY_LATEST);
+        byte[] started = game.call("transform", "game.Counter", original);
+        Session relaxed = new Session(name -> name.equals("game.Counter") ? started : null);
+        relaxed.call("add", "chained", "chained.mixins.json", true, FabricUtil.COMPATIBILITY_LATEST);
+        byte[] mixed = relaxed.call("transform", "game.Counter", started);
+        Object counter = new MixedClassLoader(relaxed, mixed).loadClass("game.Counter").getConstructor().newInstance();
+        call(counter, "tick");
+        assertEquals(1008, call(counter, "tripled"), "a value of a call the game wrapped, after its wrap");
+        assertEquals(1200, call(counter, "doubled"), "a wrap around the game's redirect");
+        assertEquals("fast=0!", call(counter, "describe"), "a call in the game's cancelling handler");
     }
 
     @Test

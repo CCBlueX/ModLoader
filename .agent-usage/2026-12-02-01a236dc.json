@@ -1,0 +1,13 @@
+{
+  "date": "2026-12-02",
+  "change": "fix: browser off after cef shutdown",
+  "tool": "omp",
+  "models": [
+    {
+      "model": "claude-opus-5-5",
+      "provider": "anthropic",
+      "tokens": { "input": 555, "cachedInput": 19352240, "cacheWrite": 434501, "output": 35225 },
+      "usd": 8.05
+    }
+  ]
+}

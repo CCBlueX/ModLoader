@@ -1,8 +1,13 @@
 package net.ccbluex.modloader.mixin.compiler;
 
+import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
+import com.llamalad7.mixinextras.injector.ModifyReceiver;
+import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.ccbluex.modloader.Framework;
 import org.jspecify.annotations.Nullable;
 import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.AnnotationNode;
@@ -20,6 +25,9 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 import org.spongepowered.asm.mixin.gen.Accessor;
 import org.spongepowered.asm.mixin.gen.Invoker;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyArg;
+import org.spongepowered.asm.mixin.injection.ModifyArgs;
+import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.struct.InjectionInfo;
 import org.spongepowered.asm.mixin.injection.throwables.InvalidInjectionException;
 import org.spongepowered.asm.mixin.transformer.IMixinTransformerFactory;
@@ -44,6 +52,7 @@ import java.net.URLClassLoader;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -317,8 +326,12 @@ public final class MixinHost implements IMixinService, IClassProvider, IClassByt
                     targets.add(node(bytes));
                 }
                 if (sources.apply(name) == null && classes.apply(name) instanceof byte[] mixed) {
-                    loaded.add(node(mixed));
+                    ClassNode node = node(mixed);
+                    loaded.add(node);
                     loadedTargets.add(name);
+                    byte[] original = resource(name);
+                    ReplacedCall.byClass.computeIfAbsent(node.name,
+                            _ -> ReplacedCall.in(node, original == null ? null : node(original)));
                 }
             }
         }
@@ -340,6 +353,8 @@ public final class MixinHost implements IMixinService, IClassProvider, IClassByt
                 replace(annotation, targets);
                 pin(annotation, method, targets);
                 follow(annotation, loaded);
+                retarget(annotation, loaded);
+                followCancelling(annotation, loaded);
                 Integer require = Annotations.getValue(annotation, "require");
                 if (require == null || require != 0) {
                     Annotations.setValue(annotation, "require", 0);
@@ -448,6 +463,251 @@ public final class MixinHost implements IMixinService, IClassProvider, IClassByt
         }
     }
 
+    /**
+     * Adds the handlers of a game's cancelling {@code @Inject} that the named method calls and that make the injector's
+     * calls themselves: such a handler does the method's work in its own way and skips the rest of it. Only for
+     * injectors at a value, all of the calls, which fit a handler as they fit the method.
+     */
+    private static void followCancelling(AnnotationNode injector, List<ClassNode> targets) {
+        if (!Set.of(ModifyExpressionValue.class, WrapOperation.class, WrapWithCondition.class, ModifyReceiver.class)
+                .stream().map(Type::getDescriptor).toList().contains(injector.desc)) {
+            return;
+        }
+        List<AnnotationNode> at = points(injector);
+        if (at.stream().anyMatch(point -> Annotations.<Integer>getValue(point, "ordinal") instanceof Integer ordinal
+                && ordinal >= 0)) {
+            return;
+        }
+        List<String> points = at.stream().map(point -> Annotations.<String>getValue(point, "target"))
+                .filter(Objects::nonNull).toList();
+        List<String> selectors = new ArrayList<>(Annotations.getValue(injector, "method", List.<String>of()));
+        List<String> added = new ArrayList<>(selectors);
+        for (ClassNode target : targets) {
+            for (MethodNode method : target.methods) {
+                if (selectors.stream().noneMatch(selector -> selects(selector, method))) {
+                    continue;
+                }
+                for (AbstractInsnNode instruction : method.instructions) {
+                    if (instruction instanceof MethodInsnNode call && ReplacedCall.isHandler(target, call)
+                            && call.desc.contains("Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo")) {
+                        target.methods.stream()
+                                .filter(each -> each.name.equals(call.name) && each.desc.equals(call.desc))
+                                .filter(handler -> isCancelling(handler) && hasAny(handler, points))
+                                .forEach(handler -> added.add(handler.name + handler.desc));
+                    }
+                }
+            }
+        }
+        if (added.size() == selectors.size()) {
+            return;
+        }
+        Annotations.setValue(injector, "method", added.stream().distinct().map(MixinHost::exactly).toList());
+        List<AnnotationNode> moved = new ArrayList<>();
+        for (AnnotationNode point : at) {
+            String target = Annotations.getValue(point, "target");
+            String value = Annotations.getValue(point, "value");
+            if (target == null || !Set.of("INVOKE", "FIELD").contains(value)) {
+                return;
+            }
+            int name = target.indexOf(';');
+            int desc = value.equals("FIELD") ? target.indexOf(':') : target.indexOf('(');
+            AnnotationNode copy = copy(point);
+            Annotations.setValue(copy, "value", "MODLOADER:CALL");
+            Annotations.setValue(copy, "args", List.of("owner=" + target.substring(1, name),
+                    "name=" + target.substring(name + 1, desc),
+                    "desc=" + target.substring(value.equals("FIELD") ? desc + 1 : desc)));
+            remove(copy, "target");
+            moved.add(copy);
+        }
+        Annotations.setValue(injector, "at",
+                Annotations.getValue(injector, "at") instanceof List<?> ? moved : moved.getFirst());
+    }
+
+    /** A selector of exactly this method: a name Mixin gave a merged method is no member name it takes otherwise. */
+    private static String exactly(String selector) {
+        int start = selector.indexOf('(');
+        if (start < 0 || selector.chars().allMatch(c -> Character.isJavaIdentifierPart(c) || "();/[".indexOf(c) >= 0)) {
+            return selector;
+        }
+        return "name=/^" + literal(selector.substring(0, start)) + "$/ desc=/^" + literal(selector.substring(start))
+                + "$/";
+    }
+
+    private static String literal(String text) {
+        StringBuilder regex = new StringBuilder();
+        text.chars().forEach(c -> {
+            if (!Character.isLetterOrDigit(c)) {
+                regex.append('\\');
+            }
+            regex.append((char) c);
+        });
+        return regex.toString();
+    }
+
+    private static boolean isCancelling(MethodNode handler) {
+        for (AbstractInsnNode instruction : handler.instructions) {
+            if (instruction instanceof MethodInsnNode call
+                    && call.owner.startsWith("org/spongepowered/asm/mixin/injection/callback/CallbackInfo")
+                    && (call.name.equals("cancel") || call.name.equals("setReturnValue"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Points the injector at the handler calls that took the place of the calls it names in the class as loaded, see
+     * {@link ReplacedCall}, and counts the calls left without them. Only where one method of the target has the
+     * calls, as ordinals count per method.
+     */
+    private static void retarget(AnnotationNode injector, List<ClassNode> targets) {
+        if (injector.desc.equals(Type.getDescriptor(Redirect.class))
+                || injector.desc.equals(Type.getDescriptor(ModifyArgs.class))
+                || Annotations.getValue(injector, "slice") != null) {
+            return;
+        }
+        Object at = Annotations.getValue(injector, "at");
+        List<String> selectors = Annotations.getValue(injector, "method", List.<String>of());
+        List<AnnotationNode> points = new ArrayList<>();
+        boolean isMoved = false;
+        for (AnnotationNode point : points(injector)) {
+            List<AnnotationNode> moved = retarget(point, selectors, targets);
+            points.addAll(moved == null ? List.of(point) : moved);
+            isMoved |= moved != null;
+        }
+        if (!isMoved || !(at instanceof List<?>) && points.size() != 1) {
+            return;
+        }
+        Annotations.setValue(injector, "at", at instanceof List<?> ? points : points.getFirst());
+        Integer index = Annotations.getValue(injector, "index");
+        if (injector.desc.equals(Type.getDescriptor(ModifyArg.class)) && index != null && index >= 0
+                && isVirtualCall(points.getFirst(), targets)) {
+            Annotations.setValue(injector, "index", index + 1);
+        }
+    }
+
+    private static @Nullable List<AnnotationNode> retarget(AnnotationNode point, List<String> selectors,
+            List<ClassNode> targets) {
+        String value = Annotations.getValue(point, "value");
+        String target = Annotations.getValue(point, "target");
+        if (target == null || !Set.of("INVOKE", "FIELD").contains(value)) {
+            return null;
+        }
+        Integer opcode = Annotations.getValue(point, "opcode");
+        List<List<Occurrence>> found = new ArrayList<>();
+        for (ClassNode owner : targets) {
+            List<ReplacedCall> replaced = ReplacedCall.byClass.getOrDefault(owner.name, List.of());
+            for (MethodNode method : owner.methods) {
+                if (selectors.stream().noneMatch(selector -> selects(selector, method))) {
+                    continue;
+                }
+                List<Occurrence> occurrences = new ArrayList<>();
+                int position = 0;
+                for (AbstractInsnNode instruction : method.instructions) {
+                    position++;
+                    if (has(instruction, target) && (opcode == null || opcode < 0 || instruction.getOpcode() == opcode)) {
+                        occurrences.add(new Occurrence(position, null));
+                    }
+                }
+                for (ReplacedCall call : replaced) {
+                    if (call.method().equals(method.name + method.desc) && target.equals(call.target())
+                            && (opcode == null || opcode < 0 || call.original().getOpcode() == opcode)) {
+                        occurrences.add(new Occurrence(call.position(), call));
+                    }
+                }
+                if (!occurrences.isEmpty()) {
+                    occurrences.sort(Comparator.comparingInt(Occurrence::position));
+                    found.add(occurrences);
+                }
+            }
+        }
+        if (found.size() != 1 || found.getFirst().stream().allMatch(each -> each.replaced() == null)) {
+            return null;
+        }
+        List<Occurrence> occurrences = found.getFirst();
+        Integer ordinal = Annotations.getValue(point, "ordinal");
+        if (ordinal != null && ordinal >= occurrences.size()) {
+            return null;
+        }
+        List<AnnotationNode> moved = new ArrayList<>();
+        int direct = 0;
+        for (int i = 0; i < occurrences.size(); i++) {
+            Occurrence occurrence = occurrences.get(i);
+            ReplacedCall replaced = occurrence.replaced();
+            boolean isSelected = ordinal == null || ordinal < 0 || ordinal == i;
+            if (replaced == null) {
+                if (isSelected) {
+                    AnnotationNode copy = copy(point);
+                    Annotations.setValue(copy, "ordinal", direct);
+                    moved.add(copy);
+                }
+                direct++;
+            } else if (isSelected) {
+                MethodInsnNode handler = replaced.handler();
+                AnnotationNode copy = copy(point);
+                Annotations.setValue(copy, "value", "MODLOADER:CALL");
+                Annotations.setValue(copy, "args",
+                        List.of("owner=" + handler.owner, "name=" + handler.name, "desc=" + handler.desc));
+                Annotations.setValue(copy, "ordinal", replaced.ordinal());
+                remove(copy, "target");
+                remove(copy, "opcode");
+                moved.add(copy);
+            }
+        }
+        return moved;
+    }
+
+    /**
+     * A call an injector point names in a method, made there or by a handler that took its place.
+     *
+     * @agent claude-opus-5-5
+     */
+    private record Occurrence(int position, @Nullable ReplacedCall replaced) {
+    }
+
+    private static boolean isVirtualCall(AnnotationNode point, List<ClassNode> targets) {
+        List<String> args = Annotations.getValue(point, "args", List.<String>of());
+        for (ClassNode owner : targets) {
+            for (ReplacedCall call : ReplacedCall.byClass.getOrDefault(owner.name, List.of())) {
+                MethodInsnNode handler = call.handler();
+                if (args.contains("name=" + handler.name) && args.contains("desc=" + handler.desc)) {
+                    return call.original() instanceof MethodInsnNode original
+                            && original.getOpcode() != Opcodes.INVOKESTATIC;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean selects(String selector, MethodNode method) {
+        if (selector.contains("*")) {
+            return false;
+        }
+        int start = selector.indexOf('(');
+        return name(selector).equals(method.name) && (start < 0 || selector.substring(start).equals(method.desc));
+    }
+
+    private static AnnotationNode copy(AnnotationNode annotation) {
+        AnnotationNode copy = new AnnotationNode(annotation.desc);
+        copy.values = annotation.values == null ? new ArrayList<>() : new ArrayList<>(annotation.values);
+        return copy;
+    }
+
+    private static void remove(AnnotationNode annotation, String key) {
+        for (int i = 0; annotation.values != null && i < annotation.values.size(); i += 2) {
+            if (annotation.values.get(i).equals(key)) {
+                annotation.values.subList(i, i + 2).clear();
+                return;
+            }
+        }
+    }
+
+    private byte @Nullable [] resource(String name) throws IOException {
+        try (InputStream in = loader.getResourceAsStream(name.replace('.', '/') + ".class")) {
+            return in == null ? null : in.readAllBytes();
+        }
+    }
+
     private static boolean hasAny(MethodNode method, List<String> points) {
         return points.stream().anyMatch(point -> has(method, point));
     }
@@ -489,13 +749,17 @@ public final class MixinHost implements IMixinService, IClassProvider, IClassByt
 
     private static boolean has(MethodNode method, String target) {
         for (AbstractInsnNode instruction : method.instructions) {
-            if (instruction instanceof MethodInsnNode call
-                    && target.equals("L" + call.owner + ";" + call.name + call.desc)
-                    || instruction instanceof FieldInsnNode field
-                            && target.equals("L" + field.owner + ";" + field.name + ":" + field.desc)) {
+            if (has(instruction, target)) {
                 return true;
             }
         }
         return false;
+    }
+
+    private static boolean has(AbstractInsnNode instruction, String target) {
+        return instruction instanceof MethodInsnNode call
+                && target.equals("L" + call.owner + ";" + call.name + call.desc)
+                || instruction instanceof FieldInsnNode field
+                        && target.equals("L" + field.owner + ";" + field.name + ":" + field.desc);
     }
 }

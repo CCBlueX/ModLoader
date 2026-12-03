@@ -69,7 +69,9 @@ loader.
 
 Without those classes, a mod's mixins run over the game's classes as loaded, with the layer's mixins in them, which
 do not run again. An injection into a method the layer wrapped whole follows the body into the method that now holds
-it; one at a call the layer wrapped or redirected finds nothing and is left out, as for a mod outside its framework.
+it. One at a call the layer wrapped or redirected lands on the layer's handler call instead, and a wrap of the mod's
+goes around the layer's as if both had run together. A value the mod changes in a method also changes where the
+layer's cancelling hook does that method's work itself.
 
 ## What runs
 

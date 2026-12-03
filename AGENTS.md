@@ -131,8 +131,14 @@ quilt or forge, another session's game test included.
 - Without Knot, a mod's mixins run over the class as loaded, the game's mixins in it; Mixin's metadata of such a
   target comes from the same bytes (`MixinHost.loadedTargets`), or MixinExtras misses the methods the game's mixins
   added. An injector into a method a game's `@WrapMethod` emptied also targets `name$mixinextras$wrapped$N`
-  (`MixinHost.follow`); a call a game's `@WrapOperation` took sits in a static bridge no instance handler fits, and
-  stays left out.
+  (`MixinHost.follow`). An injector at a call a game's `@WrapOperation` or `@Redirect` replaced gets the outermost
+  handler call (`ReplacedCall`: the bridge's call for a wrap, the class file's calls the loaded method lacks for a
+  redirect), through the point `MODLOADER:CALL` (Mixin refuses the names it gives merged handlers in its own points),
+  with ordinals counted as in the class file. Before applying, `ReplacedCall.Nodes` gives Mixin an injection node
+  whose original target is the call and current target the handler call, so MixinExtras chains a mod's wrap around
+  the game's as in one run. A `@Redirect` or `@ModifyArgs` there stays left out. Value injectors also go into a game's
+  cancelling `@Inject` handler that makes their calls itself (`MixinHost.followCancelling`), as such a handler does
+  the method's work and skips the rest.
 - A Fabric layer's loader can subclass `FabricLoaderImpl` with its own `modMap`, `mods` and a cached
   `modContainerMap`: `ModContainers` uses the subclass's fields and builds that map again.
 - Quilt Loader ships Fabric Loader's classes (`FabricLoaderImpl`, `FabricLauncherBase`, Knot) as shims over its
