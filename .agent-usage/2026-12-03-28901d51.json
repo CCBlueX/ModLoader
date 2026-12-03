@@ -1,0 +1,13 @@
+{
+  "date": "2026-12-03",
+  "change": "feat: resident mods",
+  "tool": "omp",
+  "models": [
+    {
+      "model": "claude-opus-5-5",
+      "provider": "anthropic",
+      "tokens": { "input": 102, "cachedInput": 18549433, "cacheWrite": 1257674, "output": 44879 },
+      "usd": 14.67
+    }
+  ]
+}

@@ -124,9 +124,12 @@ together with the mod's, as they would have at startup. Unloading the mod puts t
    a static initializer has nothing left to change; it is left out and `load` says so.
 5. An interface a mixin adds is seen by the code of the loaded mods, not by the game: the game's own `instanceof`
    stays false. In the same way an access widener cannot make a class extendable.
-6. Some native libraries cannot be initialized a second time in the same process even after their mod unloads:
-   Chromium Embedded Framework (`libcef`) installs process-global state that breaks on unmap, so `libcef` stays
-   pinned in memory and its browser stays off on a later reload until the game exits.
+6. Some native libraries cannot be initialized a second time in the same process: Chromium Embedded Framework
+   (`libcef`) starts once and breaks on unmap. A jar whose manifest has `ModLoader-Resident: true` stays once loaded,
+   with its class loader and native libraries: unloading the mod it came in leaves it, a later load uses it, and it
+   goes when the game exits. LiquidBounce's `jcef` is one, so its browser keeps running across reloads. A resident mod
+   belongs to the ModLoader that loaded it: after `modloader.jar` changes, a load that needs it again fails until the
+   game restarts.
 7. A method that is running when the mod loads, such as `Minecraft.run` with the game loop, keeps its old code
    until it returns; a mixin into it takes effect for the game's next call.
 

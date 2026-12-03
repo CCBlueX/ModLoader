@@ -26,16 +26,21 @@ final class Mod implements LoadedMod {
     final List<Mod> managed = new ArrayList<>();
     /** Temporary nested jars extracted for this mod, deleted on close. */
     final List<Path> extracted = new ArrayList<>();
+    /** Whether the mod stays until the game exits once loaded, see {@link ModLoader#RESIDENT}. */
+    final boolean isResident;
+    /** The resident mods that came in this one's jar and stay when it goes. */
+    final List<Mod> residents = new ArrayList<>();
     private final ModLoader loader;
     private @Nullable Mod manager;
     private List<RuntimeMod> entrypoints = List.of();
     private boolean isStartedByFramework;
     private boolean isUnloaded;
 
-    Mod(ModLoader loader, ModFile file, ModClassLoader classLoader) {
+    Mod(ModLoader loader, ModFile file, ModClassLoader classLoader, boolean isResident) {
         this.loader = loader;
         this.file = file;
         this.classLoader = classLoader;
+        this.isResident = isResident;
     }
 
     @Override
@@ -131,6 +136,13 @@ final class Mod implements LoadedMod {
         }
     }
 
+    /** Ids of the resident mods that came in the jars of this mod and the ones it manages or bundles. */
+    void collectResidents(List<String> ids) {
+        residents.forEach(mod -> ids.add(mod.id()));
+        managed.forEach(mod -> mod.collectResidents(ids));
+        bundled.forEach(mod -> mod.collectResidents(ids));
+    }
+
     /** Whether {@code id} is this mod, one it manages or one bundled with them. */
     boolean holds(String id) {
         return id.equals(file.id) || managed.stream().anyMatch(mod -> mod.holds(id))
@@ -151,6 +163,7 @@ final class Mod implements LoadedMod {
         } finally {
             entrypoints = List.of();
             bundled.clear();
+            residents.clear();
             managed.clear();
             manager = null;
             for (Path temp : extracted) {

@@ -282,6 +282,10 @@ Mixins:
     `CachesKt.clearCaches()`, which otherwise leaves `SoftReference<ConcurrentHashMap>` entries pinned in
     `Class.classValueMap.cacheArray`.
   - `LoadedMod.manage` pairs a mod with one it manages so `unload` on either unloads both atomically.
+  - A jar with `ModLoader-Resident: true` (`ModLoader.RESIDENT`) is a root of its own (`Mod.residents`, not
+    `bundled`) and `checkUnload` refuses it, so its class loader and natives never close: for state a process starts
+    once, such as CEF (LiquidBounce's nested `jcef` mod holds `org.cef` and libjcef). Nothing in it may reference a
+    class of a mod that unloads.
 - Not done yet, fails where it is used rather than at load: default methods of an interface a mixin adds.
 
 ## Agent usage

@@ -25,6 +25,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
+import java.util.jar.JarFile;
+import java.util.jar.Manifest;
 import net.ccbluex.modloader.mixin.MixinManager;
 import org.jspecify.annotations.Nullable;
 
@@ -39,6 +41,12 @@ import org.jspecify.annotations.Nullable;
 public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
 
     private static final Gson GSON = new Gson();
+
+    /**
+     * The manifest attribute of a mod that stays until the game exits once loaded, for one that holds what a process
+     * can only start once: unloading the mod it came in leaves it, and a later load uses it.
+     */
+    static final String RESIDENT = "ModLoader-Resident";
 
     /**
      * {@code items} and {@code properties} are the jars and the system properties of a load, {@code item} is the mod
@@ -303,7 +311,7 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
      * library joins the mod's class path.
      */
     private Mod open(ModFile file, List<Mod> loaded) throws IOException {
-        Mod mod = new Mod(this, file, new ModClassLoader(file.id, file.path, mods.values(), mixins));
+        Mod mod = new Mod(this, file, new ModClassLoader(file.id, file.path, mods.values(), mixins), isResident(file));
         loaded.add(mod);
         for (String entry : file.nestedJars()) {
             Path nested = extract(file.path, entry);
@@ -315,12 +323,19 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
                     && loaded.stream().noneMatch(other -> other.id().equals(nestedFile.id))) {
                 Mod child = open(nestedFile, loaded);
                 child.extracted.add(nested);
-                mod.bundled.add(child);
+                (child.isResident ? mod.residents : mod.bundled).add(child);
             } else {
                 Files.deleteIfExists(nested);
             }
         }
         return mod;
+    }
+
+    private static boolean isResident(ModFile file) throws IOException {
+        try (JarFile jar = new JarFile(file.path.toFile())) {
+            Manifest manifest = jar.getManifest();
+            return manifest != null && Boolean.parseBoolean(manifest.getMainAttributes().getValue(RESIDENT));
+        }
     }
 
     /**
@@ -345,7 +360,10 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
         for (Mod mod : List.copyOf(loaded)) {
             if (first.stream().anyMatch(other -> other.id().equals(mod.id()))) {
                 loaded.remove(mod);
-                loaded.forEach(other -> other.bundled.remove(mod));
+                loaded.forEach(other -> {
+                    other.bundled.remove(mod);
+                    other.residents.remove(mod);
+                });
                 mod.close();
             }
         }
@@ -365,6 +383,12 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
         List<String> notes = new ArrayList<>();
         if (roots.size() > 1) {
             notes.add("unloaded with it: " + String.join(", ", roots.stream().skip(1).map(Mod::id).toList()));
+        }
+        List<String> residents = new ArrayList<>();
+        roots.forEach(root -> root.collectResidents(residents));
+        if (!residents.isEmpty()) {
+            notes.add(String.join(", ", residents) + (residents.size() == 1 ? " stays" : " stay")
+                    + " until the game exits");
         }
         roots = null;
         Framework framework = mod.file.framework;
@@ -437,6 +461,9 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
 
     /** Throws when the mod cannot go: before anything of it runs its unload, which could not be undone. */
     void checkUnload(Mod mod) {
+        if (mod.isResident) {
+            throw new IllegalStateException("stays until the game exits");
+        }
         if (!mod.canUnload()) {
             throw new IllegalStateException("what its " + mod.file.framework.name()
                     + " entrypoints registered cannot be undone; restart the game");

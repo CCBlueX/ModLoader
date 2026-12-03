@@ -14,8 +14,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
+import java.util.jar.Attributes;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
+import java.util.jar.Manifest;
 import javax.tools.ToolProvider;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -246,6 +248,53 @@ class LoadTest {
         assertEquals("unloaded parent", cli("unload", "parent"));
         assertEquals("child unloaded", gameOutput.readLine());
         assertEquals("no mods loaded", cli("list"));
+    }
+
+    @Test
+    void residentModStaysForTheNextLoad(@TempDir Path directory) throws Exception {
+        Files.writeString(directory.resolve("Library.java"), """
+                public class Library {
+                    public static int starts;
+                }
+                """);
+        Files.writeString(directory.resolve("Client.java"), """
+                import net.ccbluex.modloader.api.LoadedMod;
+                import net.ccbluex.modloader.api.RuntimeMod;
+
+                public class Client implements RuntimeMod {
+                    public void load(LoadedMod mod) {
+                        System.out.println("client start " + ++Library.starts);
+                    }
+                }
+                """);
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, "-cp", System.getProperty("api.jar"),
+                "-d", directory.toString(), directory.resolve("Library.java").toString(),
+                directory.resolve("Client.java").toString()));
+        Path library = directory.resolve("library.jar");
+        Manifest manifest = new Manifest();
+        manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
+        manifest.getMainAttributes().putValue("ModLoader-Resident", "true");
+        try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(library), manifest)) {
+            entry(out, "Library.class", Files.readAllBytes(directory.resolve("Library.class")));
+            entry(out, "fabric.mod.json", "{\"id\": \"library\"}".getBytes());
+        }
+        Path client = directory.resolve("client.jar");
+        try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(client))) {
+            entry(out, "Client.class", Files.readAllBytes(directory.resolve("Client.class")));
+            entry(out, "META-INF/services/net.ccbluex.modloader.api.RuntimeMod", "Client".getBytes());
+            entry(out, "META-INF/jars/library.jar", Files.readAllBytes(library));
+            entry(out, "fabric.mod.json", "{\"id\": \"client\", \"jars\": [{\"file\": \"META-INF/jars/library.jar\"}]}"
+                    .getBytes());
+        }
+
+        assertEquals("loaded client (Fabric)", cli("load", client.toString()));
+        assertEquals("client start 1", gameOutput.readLine());
+        assertEquals("unloaded client\n  library stays until the game exits", cli("unload", "client"));
+        assertEquals(List.of("library"), cli("list").lines().map(line -> line.split(" ")[0]).toList());
+        assertTrue(cli("unload", "library").endsWith("stays until the game exits"));
+        assertEquals("loaded client (Fabric)", cli("load", client.toString()));
+        assertEquals("client start 2", gameOutput.readLine());
+        assertEquals("unloaded client", cli("unload", "client"));
     }
 
     @Test
