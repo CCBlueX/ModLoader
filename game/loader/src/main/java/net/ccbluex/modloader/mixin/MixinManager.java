@@ -261,6 +261,7 @@ public final class MixinManager {
                 continue;
             }
             try {
+                hold(target, initializer.getDeclaringClass());
                 initializer.invoke(null);
             } catch (InvocationTargetException e) {
                 if (!relaxed.contains(target)) {
@@ -275,6 +276,54 @@ public final class MixinManager {
             }
         }
         return failed;
+    }
+
+    /**
+     * Gives each {@code held$} field of the companion the object of its type inside the value of the target's static
+     * field of the same name, which a call of the static initializer made before its value went further.
+     */
+    private static void hold(Class<?> target, Class<?> companion) throws ReflectiveOperationException {
+        for (Field held : companion.getFields()) {
+            if (held.getName().startsWith("held$")) {
+                Field field = target.getDeclaredField(held.getName().substring("held$".length()));
+                field.setAccessible(true);
+                held.set(null, inside(field.get(null), held.getType()));
+            }
+        }
+    }
+
+    /** The one object of the type among the fields of {@code value}, else of theirs; null when none or several. */
+    private static @Nullable Object inside(@Nullable Object value, Class<?> type) {
+        List<Object> level = value == null ? List.of() : List.of(value);
+        for (int depth = 0; depth < 3 && !level.isEmpty(); depth++) {
+            List<Object> next = new ArrayList<>();
+            for (Object holder : level) {
+                for (Class<?> owner = holder.getClass(); owner != null; owner = owner.getSuperclass()) {
+                    for (Field field : owner.getDeclaredFields()) {
+                        if (Modifier.isStatic(field.getModifiers()) || field.getType().isPrimitive()) {
+                            continue;
+                        }
+                        try {
+                            field.setAccessible(true);
+                            Object held = field.get(holder);
+                            if (held != null && next.stream().noneMatch(other -> other == held)) {
+                                next.add(held);
+                            }
+                        } catch (RuntimeException | IllegalAccessException _) {
+                        }
+                    }
+                }
+            }
+            List<Object> found = next.stream().filter(type::isInstance).toList();
+            if (found.size() == 1) {
+                return found.getFirst();
+            }
+            if (found.size() > 1) {
+                return null;
+            }
+            level = next;
+        }
+        return null;
     }
 
     /** A class of a mod as it has to be defined: see {@link MixinCompiler#rewrite}. */

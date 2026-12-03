@@ -19,6 +19,7 @@ import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.AnnotationNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FieldInsnNode;
+import org.objectweb.asm.tree.FieldNode;
 import org.objectweb.asm.tree.FrameNode;
 import org.objectweb.asm.tree.IincInsnNode;
 import org.objectweb.asm.tree.InsnList;
@@ -646,17 +647,27 @@ final class Outliner {
         }
         for (int i = 0; i < code.length; i++) {
             int handler = next(code, i);
-            int put = handler < 0 ? -1 : next(code, handler);
-            if (put >= 0 && code[put].getOpcode() == Opcodes.CHECKCAST) {
-                put = next(code, put);
+            MethodInsnNode original = handler < 0 ? null : wrapped(mixed, code[i], code[handler]);
+            int put = original == null ? -1 : stored(mixed, code, frames, handler);
+            if (original == null || put < 0) {
+                AbstractInsnNode copy = code[i].clone(labels);
+                copies.put(code[i], copy);
+                unwrapped.instructions.add(copy);
+                continue;
             }
-            MethodInsnNode original = put < 0 ? null : wrapped(mixed, code[i], code[handler], code[put]);
-            List<Integer> spilled = original == null ? List.of() : spilled(code, i, Type.getArgumentCount(original.desc));
-            int first = spilled == null ? i : spilled.isEmpty() ? i : spilled.getFirst();
-            while (original != null && first > 0 && (frames[first] == null || frames[first].getStackSize() > 0)) {
+            int count = Type.getArgumentCount(original.desc);
+            List<Integer> spilled = spilled(code, i, count);
+            int first = spilled == null || spilled.isEmpty() ? i : spilled.getFirst();
+            int base = frames[first] == null ? 0 : frames[first].getStackSize() - count;
+            while (first > 0 && (frames[first] == null || frames[first].getStackSize() > base)) {
                 first--;
             }
-            if (original == null || spilled == null || !isPure(code, first, i)) {
+            int afterHandler = next(code, handler);
+            boolean isDirect = afterHandler == put
+                    || code[afterHandler].getOpcode() == Opcodes.CHECKCAST && next(code, afterHandler) == put;
+            Type made = Type.getReturnType(original.desc);
+            if (spilled == null || !isPure(code, first, i) || !isPure(code, handler + 1, put)
+                    || !isDirect && made.getSort() < Type.ARRAY) {
                 AbstractInsnNode copy = code[i].clone(labels);
                 copies.put(code[i], copy);
                 unwrapped.instructions.add(copy);
@@ -667,8 +678,15 @@ final class Outliner {
             Handle bridge = (Handle) operation.bsmArgs[1];
             MethodNode value = new MethodNode(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC,
                     "value$" + field.name + "$" + companion.methods.size(), bridge.getDesc(), null, null);
-            value.instructions.add(new FieldInsnNode(Opcodes.GETSTATIC, field.owner, field.name, field.desc));
-            box(Type.getType(field.desc), value.instructions);
+            if (isDirect) {
+                value.instructions.add(new FieldInsnNode(Opcodes.GETSTATIC, field.owner, field.name, field.desc));
+                box(Type.getType(field.desc), value.instructions);
+            } else {
+                companion.fields.add(new FieldNode(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "held$" + field.name,
+                        made.getDescriptor(), null, null));
+                value.instructions.add(
+                        new FieldInsnNode(Opcodes.GETSTATIC, companion.name, "held$" + field.name, made.getDescriptor()));
+            }
             value.instructions.add(new InsnNode(Opcodes.ARETURN));
             value = recompute(value);
             companion.methods.add(value);
@@ -688,9 +706,9 @@ final class Outliner {
             arguments[1] = new Handle(Opcodes.H_INVOKESTATIC, companion.name, value.name, value.desc, false);
             replays.add(new InvokeDynamicInsnNode(operation.name, operation.desc, operation.bsm, arguments));
             replays.add(code[handler].clone(Map.of()));
-            replays.add(new InsnNode(Type.getType(field.desc).getSize() == 2 ? Opcodes.POP2 : Opcodes.POP));
+            replays.add(new InsnNode(Type.getReturnType(((MethodInsnNode) code[handler]).desc).getSize() == 2
+                    ? Opcodes.POP2 : Opcodes.POP));
 
-            // MixinExtras put the arguments into variables for the operation; as it ran, they stay on the stack.
             spilled.forEach(index -> unwrapped.instructions.remove(copies.get(code[index])));
             unwrapped.instructions.add(original.clone(Map.of()));
             i = handler;
@@ -729,19 +747,31 @@ final class Outliner {
     }
 
     /**
-     * The call a MixinExtras operation made of {@code operation} stands for, when the handler after it is called
-     * with the call's arguments and the operation, and its value goes into a static field of the class; else null.
+     * The index of the put into a static field of the class that ends the statement whose value {@code handler}
+     * computes, else -1.
      */
-    private static @Nullable MethodInsnNode wrapped(
-            ClassNode mixed, AbstractInsnNode operation, AbstractInsnNode handler, AbstractInsnNode put) {
+    private static int stored(ClassNode mixed, AbstractInsnNode[] code, Frame<BasicValue>[] frames, int handler) {
+        for (int i = next(code, handler); i >= 0; i = next(code, i)) {
+            int after = next(code, i);
+            if (after >= 0 && frames[after] != null && frames[after].getStackSize() == 0) {
+                return code[i] instanceof FieldInsnNode field && field.getOpcode() == Opcodes.PUTSTATIC
+                        && field.owner.equals(mixed.name) ? i : -1;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * The call a MixinExtras operation made of {@code operation} stands for, when the handler after it is called
+     * with the call's arguments and the operation; else null.
+     */
+    private static @Nullable MethodInsnNode wrapped(ClassNode mixed, AbstractInsnNode operation, AbstractInsnNode handler) {
         if (!(operation instanceof InvokeDynamicInsnNode dynamic
                 && Type.getArgumentCount(dynamic.desc) == 0
                 && Type.getReturnType(dynamic.desc).getInternalName().equals(OPERATION)
                 && dynamic.bsmArgs.length > 1 && dynamic.bsmArgs[1] instanceof Handle bridge
                 && handler instanceof MethodInsnNode call
-                && call.getOpcode() == Opcodes.INVOKESTATIC && call.owner.equals(mixed.name)
-                && put instanceof FieldInsnNode field
-                && field.getOpcode() == Opcodes.PUTSTATIC && field.owner.equals(mixed.name))) {
+                && call.getOpcode() == Opcodes.INVOKESTATIC && call.owner.equals(mixed.name))) {
             return null;
         }
         Type[] handled = Type.getArgumentTypes(call.desc);

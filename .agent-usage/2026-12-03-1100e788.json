@@ -1,0 +1,13 @@
+{
+  "date": "2026-12-03",
+  "change": "fix: wraps whose value goes on in static initializers",
+  "tool": "omp",
+  "models": [
+    {
+      "model": "claude-opus-5-5",
+      "provider": "anthropic",
+      "tokens": { "input": 50, "cachedInput": 11052266, "cacheWrite": 39388, "output": 20664 },
+      "usd": 2.94
+    }
+  ]
+}

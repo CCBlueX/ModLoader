@@ -29,6 +29,8 @@ public final class Main {
 
     public static StringBuilder ledger = Ledger.ENTRIES;
 
+    public static Ledger.Page page = Ledger.PAGE;
+
     private static final MinecraftServer SERVER = new MinecraftServer();
 
     /** For a loaded mod to answer the {@code hook} command. */
@@ -50,7 +52,7 @@ public final class Main {
                     case "describe" -> counter.describe();
                     case "new" -> (counter = new Counter("second")).describe();
                     case "label" -> (label = new Label(2, "second")).text();
-                    case "ledger" -> ledger;
+                    case "ledger" -> ledger + ", " + page.text();
                     case "shelve" -> new Bookshelf().put("book");
                     case "hook" -> hook == null ? "no hook" : hook.get();
                     case "server" -> {
