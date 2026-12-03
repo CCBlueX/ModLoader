@@ -150,8 +150,9 @@ list above refuses, are left out and `load` names them. Inside its own framework
 
 ## Unload
 
-`unload` takes the mod's mixins out of the game, clears JVM-wide references (shutdown hooks, thread context class
-loaders, `ThreadLocal`s, `ClassValue` and Kotlin caches, and leaked JNI global references), unloads the mod's native
-libraries, and closes its class loader so a rebuilt jar loads again without restarting the game. Loaded mods that
+`unload` takes the mod's mixins out of the game, builds the open screen's widgets again without them, clears JVM-wide
+references (shutdown hooks, thread context class loaders, `ThreadLocal`s, `ClassValue` and Kotlin caches, and leaked
+JNI global references), unloads the mod's native libraries, and closes its class loader so a rebuilt jar loads again
+without restarting the game. Loaded mods that
 depend on it go with it, and `unload` names them. A mod that was started through framework entrypoints and has no
 `RuntimeMod` (or managing mod) stays until the game exits: what it registered there cannot be taken back.

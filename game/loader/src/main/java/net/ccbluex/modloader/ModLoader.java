@@ -147,8 +147,11 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
             ClassLoader loader = type.getClassLoader();
             if (loader instanceof URLClassLoader urls && seen.add(loader) && loader.getClass() != ModClassLoader.class
                     && loader.getClass().getName().equals(ModClassLoader.class.getName())
-                    && urls.getURLs().length > 0 && isResident(Path.of(URI.create(urls.getURLs()[0].toString())))) {
-                found.add(urls);
+                    && urls.getURLs().length > 0) {
+                Path jar = Path.of(URI.create(urls.getURLs()[0].toString()));
+                if (Files.exists(jar) && isResident(jar)) {
+                    found.add(urls);
+                }
             }
         }
         return found;
@@ -472,6 +475,7 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
         going.forEach(mod -> mods.remove(mod.id(), mod));
         if (hasMixins(going)) {
             applyMixins();
+            Loading.rebuildScreen();
         } else if (mods.isEmpty()) {
             mixins.clear();
         }

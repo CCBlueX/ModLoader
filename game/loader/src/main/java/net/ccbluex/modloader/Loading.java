@@ -8,7 +8,10 @@ import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 import org.jspecify.annotations.Nullable;
 
-/** @agent claude-fable-5-2 */
+/**
+ * @agent claude-fable-5-2
+ * @agent claude-opus-5-5
+ */
 final class Loading implements InvocationHandler, AutoCloseable {
 
     private final long start = System.nanoTime();
@@ -70,6 +73,31 @@ final class Loading implements InvocationHandler, AutoCloseable {
             return method.invoke(target, arguments);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * Builds the open screen's widgets again, on the game thread after the mixins of mods that went are out: those
+     * built while the mods were in keep what their mixins added until the screen is built again.
+     */
+    static void rebuildScreen() {
+        if (!Instance.isClient()) {
+            return;
+        }
+        try {
+            ClassLoader game = Loading.class.getClassLoader();
+            Class<?> type = Class.forName("net.minecraft.client.Minecraft", false, game);
+            Object minecraft = type.getMethod("getInstance").invoke(null);
+            Object gui = minecraft == null ? null : type.getField("gui").get(minecraft);
+            Object screen = gui == null ? null : gui.getClass().getMethod("screen").invoke(gui);
+            if (screen != null) {
+                Method rebuild = Class.forName("net.minecraft.client.gui.screens.Screen", false, game)
+                        .getDeclaredMethod("rebuildWidgets");
+                rebuild.setAccessible(true);
+                rebuild.invoke(screen);
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            e.printStackTrace();
         }
     }
 
