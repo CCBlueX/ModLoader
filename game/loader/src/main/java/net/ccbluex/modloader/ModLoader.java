@@ -114,6 +114,7 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
             .stream().map(ServiceLoader.Provider::get).sorted(Comparator.comparing(Framework::name)).toList();
     private final Map<String, Mod> mods = new ConcurrentHashMap<>();
     private final Map<String, Inherited> inherited = new ConcurrentHashMap<>();
+    private volatile boolean isClosing;
     private final MixinManager mixins;
 
     public ModLoader(Path lib) throws IOException, ReflectiveOperationException {
@@ -181,9 +182,15 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
         return GSON.toJson(answer);
     }
 
-    /** Called by the agent before a newer modloader.jar takes over. Bundled mods go with the mod they came in. */
+    /**
+     * Called by the agent before a newer modloader.jar takes over. Bundled mods go with the mod they came in. The
+     * mods of a framework ModLoader brought in go too, though their entrypoints registered what nothing takes back:
+     * the next ModLoader brings them in again over classes put back as the game defined them, instead of mixing into
+     * what this one changed.
+     */
     @Override
     public void close() {
+        isClosing = true;
         for (Mod mod : List.copyOf(mods.values())) {
             if (mods.get(mod.id()) == mod && !mod.isResident && mods.values().stream()
                     .noneMatch(other -> other.bundled.contains(mod) || other.managed.contains(mod))) {
@@ -510,7 +517,7 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
         if (mod.isResident) {
             throw new IllegalStateException("stays until the game exits");
         }
-        if (!mod.canUnload()) {
+        if (!mod.canUnload() && !(isClosing && !mod.file.framework.hasStartedGame())) {
             throw new IllegalStateException("what its " + mod.file.framework.name()
                     + " entrypoints registered cannot be undone; restart the game");
         }

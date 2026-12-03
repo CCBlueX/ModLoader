@@ -294,6 +294,9 @@ Mixins:
     once, such as CEF (LiquidBounce's nested `jcef` mod holds `org.cef` and libjcef). Nothing in it may reference a
     class of a mod that unloads. A ModLoader of a newer `modloader.jar` finds the resident class loaders of the one
     before by class name (`ModLoader.earlierResidents`) and takes their classes and resources as siblings (`Inherited`).
+  - `ModLoader.close` (a newer `modloader.jar` takes over) also unloads the mods of a framework ModLoader brought in,
+    which `checkUnload` refuses otherwise: their mixins go out of the game and the next ModLoader brings them in
+    again. Kept, the next one mixed Fabric API into classes the old one had changed and left its injectors out.
 - Not done yet, fails where it is used rather than at load: default methods of an interface a mixin adds.
 
 ## Agent usage
