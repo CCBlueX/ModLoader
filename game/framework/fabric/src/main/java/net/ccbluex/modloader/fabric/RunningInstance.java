@@ -2,6 +2,7 @@ package net.ccbluex.modloader.fabric;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Field;
 import java.net.URISyntaxException;
 import java.nio.file.Path;
 import java.util.Collection;
@@ -38,11 +39,20 @@ final class RunningInstance extends FabricLauncherBase implements GameProvider {
         this.directory = directory;
     }
 
-    /** Starts Fabric Loader from its jar on the game's class path, with the mods every Fabric game has. */
-    static void start(Path loader, String version, Path directory) throws ReflectiveOperationException, IOException {
+    /**
+     * Starts Fabric Loader from its jar on the game's class path, with the mods every Fabric game has; with
+     * {@code own}, its config folder is {@code own/config}.
+     */
+    static void start(Path loader, String version, Path directory, @Nullable Path own)
+            throws ReflectiveOperationException, IOException {
         Log.init(new Slf4jLogHandler());
         RunningInstance running = new RunningInstance(version, directory);
         FabricLoaderImpl.INSTANCE.setGameProvider(running);
+        if (own != null) {
+            Field config = FabricLoaderImpl.class.getDeclaredField("configDir");
+            config.setAccessible(true);
+            config.set(FabricLoaderImpl.INSTANCE, own.resolve("config"));
+        }
         for (BuiltinMod mod : running.getBuiltinMods()) {
             ModContainers.add(mod);
         }

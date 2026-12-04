@@ -607,7 +607,10 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
     }
 
     private static Path extract(Path jar, String entry) throws IOException {
-        Path file = Files.createTempFile("modloader-", ".jar");
+        Path own = Instance.ownDirectory();
+        Path file = own == null
+                ? Files.createTempFile("modloader-", ".jar")
+                : Files.createTempFile(Files.createDirectories(own.resolve("tmp")), "modloader-", ".jar");
         file.toFile().deleteOnExit();
         try (FileSystem files = FileSystems.newFileSystem(jar)) {
             Files.copy(files.getPath(entry), file, StandardCopyOption.REPLACE_EXISTING);

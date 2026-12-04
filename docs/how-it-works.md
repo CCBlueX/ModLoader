@@ -96,7 +96,10 @@ A Fabric mod that depends on Fabric Loader, Fabric API or Fabric Language Kotlin
 Fabric (Quilt runs Fabric mods itself). The first such `load` downloads the newest stable Fabric Loader with its
 libraries from Fabric's servers, and Fabric API and Fabric Language Kotlin for the game's Minecraft version from
 Modrinth, checks each against the SHA-512 its server gives, and keeps them in `.modloader/<version>/` of the game
-directory. Later loads take them from there without asking the network; delete the directory to get newer ones.
+directory, or in `<version>/` of the folder the system property `modloader.directory` names. Later loads take them
+from there without asking the network; delete the directory to get newer ones. With `modloader.directory`, the
+Fabric Loader ModLoader brings in keeps its config in `config/` there instead of the game's `config/`, and jars
+nested in mods are copied to its `tmp/` instead of the system's temp folder.
 Fabric Loader joins the game's class path and runs without Knot. Of Fabric API only the modules come in that the
 mods of the load name in their `depends` or whose classes their jars name, in their code or in a string, with what
 they depend on. They and Fabric Language Kotlin load before the mods like any other mod, and stay with Fabric Loader

@@ -118,7 +118,8 @@ public final class Fabric implements Framework {
             String version = Instance.version();
             Path directory = Instance.directory();
             // Everything is fetched before anything changes in the game.
-            Path cache = directory.resolve(".modloader").resolve(version);
+            Path own = Instance.ownDirectory();
+            Path cache = (own == null ? directory.resolve(".modloader") : own).resolve(version);
             Downloads downloads = new Downloads(cache, version);
             List<Path> loader = downloads.fabricLoader();
             List<Path> jars = new ArrayList<>();
@@ -131,7 +132,7 @@ public final class Fabric implements Framework {
             // Fabric Loader comes in once; the next mods, or the same after a failed load, still need their modules.
             if (!isPresent()) {
                 appendToClassPath(loader);
-                RunningInstance.start(loader.getFirst(), version, directory);
+                RunningInstance.start(loader.getFirst(), version, directory, own);
             }
             if (needed.contains("fabric-api") && !isLoaded("fabric-api")) {
                 RunningInstance.standIn(api, "fabric-api", apiVersion(api), "Fabric API");

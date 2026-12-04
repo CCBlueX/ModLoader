@@ -3,6 +3,7 @@ package net.ccbluex.modloader;
 import java.io.File;
 import java.lang.reflect.Field;
 import java.nio.file.Path;
+import org.jspecify.annotations.Nullable;
 
 /**
  * What the running instance says about itself, asked through its classes by name.
@@ -36,5 +37,15 @@ public final class Instance {
         Class<?> minecraft = Class.forName("net.minecraft.client.Minecraft", false, Instance.class.getClassLoader());
         Field directory = minecraft.getField("gameDirectory");
         return ((File) directory.get(minecraft.getMethod("getInstance").invoke(null))).toPath().toAbsolutePath();
+    }
+
+    /**
+     * The folder {@code modloader.directory} names for what ModLoader keeps, or null to keep it in the game directory.
+     *
+     * @agent claude-opus-5-5
+     */
+    public static @Nullable Path ownDirectory() {
+        String directory = System.getProperty("modloader.directory");
+        return directory == null ? null : Path.of(directory);
     }
 }

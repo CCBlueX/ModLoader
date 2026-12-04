@@ -29,6 +29,7 @@ let loader = ModLoader::new(pid, "modloader.jar");
 
 let instance = loader.instance()?; // version, directory, frameworks, is_client
 
+// "modloader.directory" (absolute, existing): Fabric's downloads, config and temp jars go there, not the game's.
 // The jars start together, as at the game's start; the properties are set first, as -D does.
 let loaded = loader.load(&["mods/library.jar", "mods/mymod.jar"], &[("mymod.folder", "/data/mymod")])?;
 loaded.mods;    // loaded now
