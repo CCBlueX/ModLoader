@@ -21,12 +21,14 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.stream.Stream;
+import net.ccbluex.modloader.Progress;
 
 /**
  * Fabric's jars for one Minecraft version, fetched from Fabric's own servers and Modrinth, checked against the
  * SHA-512 the same server gives, and kept in a directory: a jar found there is used without asking the network.
  *
  * @agent claude-opus-5-5
+ * @agent claude-fable-5-2
  */
 final class Downloads {
 
@@ -60,6 +62,7 @@ final class Downloads {
             if (version == null) {
                 throw new IOException("Fabric has no stable loader for Minecraft " + minecraft);
             }
+            Progress.report("Downloading Fabric Loader " + version);
             Files.createDirectories(directory);
             // Filled apart and moved in whole: the directory stands for a complete download.
             Path part = Files.createTempDirectory(directory, "fabric-loader");
@@ -81,8 +84,11 @@ final class Downloads {
         }
     }
 
-    /** The newest release of a Modrinth project for Fabric on the Minecraft version, else its newest version. */
-    Path modrinth(String project) throws IOException {
+    /**
+     * The newest release of a Modrinth project for Fabric on the Minecraft version, else its newest version.
+     * {@code name} is what a player knows the project by.
+     */
+    Path modrinth(String project, String name) throws IOException {
         Path jar = directory.resolve(project + ".jar");
         if (Files.exists(jar)) {
             return jar;
@@ -101,6 +107,7 @@ final class Downloads {
                 break;
             }
         }
+        Progress.report("Downloading " + name + " " + chosen.get("version_number").getAsString().split("\\+")[0]);
         JsonObject file = chosen.getAsJsonArray("files").get(0).getAsJsonObject();
         for (JsonElement each : chosen.getAsJsonArray("files")) {
             if (each.getAsJsonObject().get("primary").getAsBoolean()) {

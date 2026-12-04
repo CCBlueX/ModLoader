@@ -28,6 +28,7 @@ import java.util.function.Function;
 import java.util.stream.Stream;
 import net.ccbluex.modloader.Framework;
 import net.ccbluex.modloader.Jvm;
+import net.ccbluex.modloader.Progress;
 import net.ccbluex.modloader.bridge.Bridge;
 import org.jspecify.annotations.Nullable;
 
@@ -101,6 +102,7 @@ public final class MixinManager {
         if (configs.isEmpty()) {
             return new Compilation(next, Map.of());
         }
+        Progress.report("Compiling mixins");
         Thread thread = Thread.currentThread();
         ClassLoader context = thread.getContextClassLoader();
         // A mixin plugin may look services of its mod up through the thread's class loader.
@@ -132,6 +134,9 @@ public final class MixinManager {
             }
             return List.of();
         }
+        int changed = compilation.redefinitions().size();
+        Progress.report(changed == 0 ? "Removing mixins" : "Applying mixins to " + changed
+                + (changed == 1 ? " class" : " classes"));
         // From here on classes of the mods load, and they have to be rewritten by the compiler that knows these mixins.
         MixinCompiler old = compiler;
         compiler = compilation.compiler();

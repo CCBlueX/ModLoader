@@ -122,8 +122,18 @@ final class Mod implements LoadedMod {
         // The mods that need this one stop first.
         roots.reversed().forEach(mod -> mod.collect(going));
         // Before the mods leave the loader: their unload may still load classes from managed and bundled mods.
-        going.forEach(mod -> mod.entrypoints.forEach(RuntimeMod::unload));
+        going.forEach(mod -> {
+            if (!mod.isBundledIn(going)) {
+                Progress.report("Stopping " + mod.id());
+            }
+            mod.entrypoints.forEach(RuntimeMod::unload);
+        });
         loader.finishUnload(going);
+    }
+
+    /** Whether one of {@code mods} brought this mod in its jar: a library more often than a mod anyone knows. */
+    boolean isBundledIn(List<Mod> mods) {
+        return mods.stream().anyMatch(other -> other.bundled.contains(this) || other.residents.contains(this));
     }
 
     /** This mod, the mods it manages, and the ones bundled with them, once. */

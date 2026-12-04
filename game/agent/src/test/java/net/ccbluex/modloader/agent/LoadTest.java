@@ -42,6 +42,7 @@ class LoadTest {
     private static final Path PTRACE_HELPER = buildPtraceHelper();
 
     private Process game;
+    private List<String> progress = List.of();
     private BufferedReader gameOutput;
 
     @BeforeEach
@@ -90,6 +91,20 @@ class LoadTest {
 
         assertEquals("loaded example (Fabric)", cli("load", example));
         assertEquals("[example] loaded", gameOutput.readLine());
+    }
+
+    @Test
+    void tellsTheStepsOfALoad() throws Exception {
+        assertEquals("loaded mixed (Fabric)", cli("load", System.getProperty("mixed.jar")).lines().findFirst().orElseThrow());
+        assertEquals(List.of("Reading 1 jar", "Preparing mixed", "Compiling mixins", "Waiting for the game",
+                "Applying mixins to 6 classes", "Starting mixed"), progress);
+
+        assertEquals("unloaded mixed", cli("unload", "mixed"));
+        assertEquals(List.of("Waiting for the game", "Stopping mixed", "Reverting mixins", "Removing mixins",
+                "Closing mixed"), progress);
+
+        cli("list");
+        assertEquals(List.of(), progress);
     }
 
     @Test
@@ -652,10 +667,22 @@ class LoadTest {
         }
         command.addAll(List.of(arguments));
         command.addAll(List.of("--pid", String.valueOf(game.pid())));
-        Process cli = new ProcessBuilder(command).redirectErrorStream(true).start();
-        String output = new String(cli.getInputStream().readAllBytes()).strip();
-        cli.waitFor();
-        return output;
+        Path errors = Files.createTempFile("modloader-cli", ".txt");
+        try {
+            Process cli = new ProcessBuilder(command).redirectError(errors.toFile()).start();
+            String output = new String(cli.getInputStream().readAllBytes()).strip();
+            cli.waitFor();
+            // Standard error has the steps the game reported, then the error when there is one.
+            List<String> lines = Files.readAllLines(errors);
+            int error = 0;
+            while (error < lines.size() && !lines.get(error).startsWith("error: ")) {
+                error++;
+            }
+            progress = lines.subList(0, error);
+            return (output + "\n" + String.join("\n", lines.subList(error, lines.size()))).strip();
+        } finally {
+            Files.deleteIfExists(errors);
+        }
     }
 
     private static void entry(JarOutputStream jar, String name, byte[] content) throws IOException {

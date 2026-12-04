@@ -1,0 +1,13 @@
+{
+  "date": "2026-12-04",
+  "change": "feat: load progress",
+  "tool": "omp",
+  "models": [
+    {
+      "model": "claude-fable-5-2",
+      "provider": "anthropic",
+      "tokens": { "input": 46, "cachedInput": 2673222, "cacheWrite": 116780, "output": 25035 },
+      "usd": 3.40
+    }
+  ]
+}

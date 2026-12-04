@@ -18,6 +18,7 @@ import net.ccbluex.modloader.Framework;
 import net.ccbluex.modloader.Instance;
 import net.ccbluex.modloader.Jvm;
 import net.ccbluex.modloader.ModFile;
+import net.ccbluex.modloader.Progress;
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.impl.FabricLoaderImpl;
 import net.fabricmc.loader.impl.launch.FabricLauncherBase;
@@ -124,13 +125,14 @@ public final class Fabric implements Framework {
             List<Path> loader = downloads.fabricLoader();
             List<Path> jars = new ArrayList<>();
             if (needed.contains("fabric-language-kotlin")) {
-                jars.add(downloads.modrinth("fabric-language-kotlin"));
+                jars.add(downloads.modrinth("fabric-language-kotlin", "Fabric Language Kotlin"));
             }
-            Path api = downloads.modrinth("fabric-api");
+            Path api = downloads.modrinth("fabric-api", "Fabric API");
             jars.addAll(new FabricApi(api, cache.resolve("fabric-api"))
                     .used(mods.stream().map(mod -> mod.path).toList(), needed));
             // Fabric Loader comes in once; the next mods, or the same after a failed load, still need their modules.
             if (!isPresent()) {
+                Progress.report("Bringing Fabric into the game");
                 appendToClassPath(loader);
                 RunningInstance.start(loader.getFirst(), version, directory, own);
             }

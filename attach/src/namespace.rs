@@ -84,7 +84,7 @@ impl Namespace {
         Ok(theirs.join(name))
     }
 
-    /// An empty file for the game's answer: the path this process reads and the path the game writes.
+    /// An empty file for what the game writes, such as its answer: the path this process reads and the game's path.
     pub fn exchange(&self) -> io::Result<(TempPath, PathBuf)> {
         let temp = env::temp_dir();
         let (ours, theirs) = if self.sees(&temp) {

@@ -53,12 +53,12 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
 
     /**
      * {@code items} and {@code properties} are the jars and the system properties of a load, {@code item} is the mod
-     * id of an unload.
+     * id of an unload, {@code progress} the file for the steps of any request, see {@link Progress}.
      *
      * @agent claude-fable-5-2
      */
     private record Request(String command, @Nullable String item, @Nullable List<String> items,
-            @Nullable Map<String, String> properties) {
+            @Nullable Map<String, String> properties, @Nullable String progress) {
     }
 
     /**
@@ -162,6 +162,7 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
     public String apply(String json) {
         Request request = GSON.fromJson(json, Request.class);
         Object answer;
+        Progress.to(request.progress());
         try {
             answer = switch (request.command()) {
                 case "instance" -> new Description(Instance.version(), Instance.directory().toString(),
@@ -178,6 +179,8 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
             // The caller gets the message; the game log gets the trace a mod author needs.
             e.printStackTrace();
             answer = new Refusal(describe(e));
+        } finally {
+            Progress.to(null);
         }
         return GSON.toJson(answer);
     }
@@ -211,6 +214,7 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
         List<ModFile> files = new ArrayList<>();
         List<Entry> present = new ArrayList<>();
         List<String> notes = new ArrayList<>();
+        Progress.report("Reading " + items.size() + (items.size() == 1 ? " jar" : " jars"));
         for (String item : items) {
             ModFile file = readMod(Path.of(item));
             if (isLoaded(file.id)) {
@@ -229,6 +233,7 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
         List<Mod> loaded = new ArrayList<>();
         List<Mod> given = new ArrayList<>();
         try (Loading loading = Loading.show()) {
+            Progress.report("Preparing " + String.join(", ", files.stream().map(file -> file.id).distinct().toList()));
             for (ModFile file : files) {
                 // An earlier jar of the load may be the same mod, or bundle it.
                 if (loaded.stream().anyMatch(mod -> mod.id().equals(file.id))) {
@@ -307,6 +312,9 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
             for (Mod mod : loaded) {
                 // Libraries look their services up through the thread's class loader, which is the game's.
                 thread.setContextClassLoader(mod.classLoader);
+                if (!mod.isBundledIn(loaded)) {
+                    Progress.report("Starting " + mod.id());
+                }
                 if (!mod.file.startsAsModule()) {
                     Natives.refreshMainDispatcher(mod.classLoader);
                 }
@@ -481,6 +489,7 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
     void finishUnload(List<Mod> going) {
         going.forEach(mod -> mods.remove(mod.id(), mod));
         if (hasMixins(going)) {
+            Progress.report("Reverting mixins");
             applyMixins();
         } else if (mods.isEmpty()) {
             mixins.clear();
@@ -496,6 +505,8 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
         Natives.cleanKotlin(loaders);
         // Drain pending finalizers (e.g. JCEF CefFrame_N/CefRequest_N) while their native libraries are still loaded.
         runFinalization();
+        Progress.report("Closing " + String.join(", ",
+                going.stream().filter(mod -> !mod.isBundledIn(going)).map(Mod::id).toList()));
         // Reverse order so bundled/managed mods unload before the mod that brought them in.
         for (int i = going.size() - 1; i >= 0; i--) {
             going.get(i).close();
@@ -629,6 +640,7 @@ public final class ModLoader implements UnaryOperator<String>, AutoCloseable {
      * A singleplayer world's server waits meanwhile, so it runs no code of a mod halfway in.
      */
     private static void runOnGameThread(Runnable task) {
+        Progress.report("Waiting for the game");
         Object minecraft = null;
         Object server = null;
         if (Instance.isClient()) {

@@ -34,6 +34,16 @@ One `load` takes one jar or many and treats them as the mods of one game start:
 
 Mods bundled in a jar unload together with it.
 
+### Progress
+
+A load can take a minute: Fabric is downloaded, mixins are compiled, the game thread has to get to it. With
+`ModLoader::with_progress` the game reports each step as a line a player can read, such as `Reading 2 jars`,
+`Downloading Fabric Loader 0.19.5`, `Bringing Fabric into the game`, `Compiling mixins`, `Waiting for the game` and
+`Starting mymod`, and `Stopping mymod` and `Closing mymod` for an unload. The crate names a file beside the answer's
+in the request, the loader appends a line per step, and the crate hands every line over on a thread of its own,
+all of them before the request returns. Without it no file is named and nothing is written. A `modloader.jar` from
+before this reports no steps.
+
 ### A game in a sandbox
 
 A game under Flatpak or in a container has another process id, its own `/tmp` and other files than the launcher.

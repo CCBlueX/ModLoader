@@ -15,6 +15,8 @@
 //!     println!("{} runs on {}", loaded.id, loaded.framework);
 //! }
 //! loader.unload("mymod")?;
+//! // What the game is doing meanwhile, a line per step, for a load that takes a minute.
+//! let loader = loader.with_progress(|step| println!("{step}"));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
@@ -25,15 +27,18 @@ mod namespace;
 use std::collections::HashMap;
 use std::env::consts::{ARCH, DLL_PREFIX, DLL_SUFFIX, OS};
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, copy};
+use std::io::{self, ErrorKind, Read, copy};
 use std::path::{Path, PathBuf};
-use std::{env, fmt};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::Duration;
+use std::{env, fmt, thread};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, from_str, json};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempPath};
 use thiserror::Error;
 use zip::ZipArchive;
 
@@ -73,11 +78,25 @@ enum Transport {
 /// @agent claude-fable-5-2
 /// @agent gemini-4-neon
 /// @agent kimi-k3.1-pro
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ModLoader {
     pid: u32,
     agent: PathBuf,
     transport: Transport,
+    progress: Option<Arc<Progress>>,
+}
+
+type Progress = dyn Fn(&str) + Send + Sync;
+
+impl fmt::Debug for ModLoader {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter
+            .debug_struct("ModLoader")
+            .field("pid", &self.pid)
+            .field("agent", &self.agent)
+            .field("transport", &self.transport)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The instance a [`ModLoader`] talks to.
@@ -128,7 +147,18 @@ impl ModLoader {
             pid,
             agent: agent.into(),
             transport: Transport::Attach,
+            progress: None,
         }
+    }
+
+    /// Calls `progress` with every step the game reports while a request runs, such as `Downloading Fabric Loader
+    /// 0.19.5` or `Waiting for the game`: one line each, in order, on another thread, all of them before the request
+    /// returns. An agent jar from before this reports nothing.
+    ///
+    /// @agent claude-fable-5-2
+    pub fn with_progress(mut self, progress: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.progress = Some(Arc::new(progress));
+        self
     }
 
     /// Falls back to OS-native library loading when HotSpot attach fails.
@@ -147,6 +177,7 @@ impl ModLoader {
             pid,
             agent: agent.into(),
             transport: Transport::Inject,
+            progress: None,
         }
     }
 
@@ -194,8 +225,38 @@ impl ModLoader {
 
     /// @agent kimi-k3.1-pro
     /// @agent deepseek-v4.1-flash
-    fn request<T: DeserializeOwned>(&self, request: Value) -> Result<T, Error> {
+    /// @agent claude-fable-5-2
+    fn request<T: DeserializeOwned>(&self, mut request: Value) -> Result<T, Error> {
         let game = Namespace::of(self.pid);
+        let Some((lines, progress)) = self.progress_file(&game, &mut request)?.zip(self.progress.as_deref()) else {
+            return self.send(&game, &request);
+        };
+        let (done, is_done) = mpsc::channel::<()>();
+        thread::scope(|scope| {
+            scope.spawn(move || tail(&lines, &is_done, progress));
+            let answer = self.send(&game, &request);
+            drop(done);
+            answer
+        })
+    }
+
+    /// With [`ModLoader::with_progress`], names a file for the game's progress lines in the request. The game
+    /// creates it, and it is gone when the returned path is dropped.
+    ///
+    /// @agent claude-fable-5-2
+    fn progress_file(&self, game: &Namespace, request: &mut Value) -> io::Result<Option<TempPath>> {
+        if self.progress.is_none() {
+            return Ok(None);
+        }
+        let (lines, lines_in_game) = game.exchange()?;
+        fs::remove_file(&lines)?;
+        request["progress"] = json!(utf8(&lines_in_game)?);
+        Ok(Some(lines))
+    }
+
+    /// @agent kimi-k3.1-pro
+    /// @agent deepseek-v4.1-flash
+    fn send<T: DeserializeOwned>(&self, game: &Namespace, request: &Value) -> Result<T, Error> {
         let (answer, answer_in_game) = game.exchange()?;
         let native = extract_native_agent(&self.agent)?;
         let native = game.share(&native)?;
@@ -204,7 +265,7 @@ impl ModLoader {
         let options = format!("{}\n{}\n{request}", utf8(&answer_in_game)?, utf8(&jar)?);
         fs::remove_file(&answer)?;
         if self.transport != Transport::Inject {
-            match attach::load_native_agent(&game, utf8(&native)?, &options) {
+            match attach::load_native_agent(game, utf8(&native)?, &options) {
                 Ok(()) => return parse(&fs::read_to_string(&answer)?),
                 Err(error) if self.transport == Transport::Attach => return Err(error.into()),
                 Err(_) => {}
@@ -212,7 +273,31 @@ impl ModLoader {
         }
         // The failed attach wrote no answer; only one from an earlier request may linger.
         let _ = fs::remove_file(&answer);
-        parse(&inject::load_native_agent(&game, utf8(&native)?, &options, &answer)?)
+        parse(&inject::load_native_agent(game, utf8(&native)?, &options, &answer)?)
+    }
+}
+
+/// Hands every complete line the game appends to `file` to `progress`, until `done` closes and the rest is read.
+///
+/// @agent claude-fable-5-2
+fn tail(file: &Path, done: &Receiver<()>, progress: &Progress) {
+    let mut lines = None;
+    let mut pending = Vec::new();
+    loop {
+        let is_done = done.recv_timeout(Duration::from_millis(100)) != Err(RecvTimeoutError::Timeout);
+        if lines.is_none() {
+            lines = File::open(file).ok();
+        }
+        if let Some(lines) = &mut lines {
+            let _ = lines.read_to_end(&mut pending);
+        }
+        while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+            progress(String::from_utf8_lossy(&pending[..end]).trim_end_matches('\r'));
+            pending.drain(..=end);
+        }
+        if is_done {
+            return;
+        }
     }
 }
 
@@ -356,7 +441,7 @@ impl fmt::Display for Jvm {
 mod tests {
     use std::path::Path;
 
-    use super::{Error, Instance, Jvm, Loaded, parse};
+    use super::{Error, Instance, Jvm, Loaded, ModLoader, parse};
 
     fn jvm(command: &[&str]) -> Jvm {
         Jvm {
@@ -441,6 +526,67 @@ mod tests {
             "1  java -cp Main",
             jvm(&["java", "-cp", &class_path, "Main"]).to_string()
         );
+    }
+
+    #[test]
+    fn tails_complete_lines_until_done() {
+        use std::fs::OpenOptions;
+        use std::io::Write;
+        use std::sync::mpsc;
+        use std::sync::{Arc, Mutex};
+        use std::thread;
+
+        use tempfile::NamedTempFile;
+
+        use super::tail;
+
+        let file = NamedTempFile::new().unwrap().into_temp_path();
+        let mut game = OpenOptions::new().append(true).open(&file).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (done, is_done) = mpsc::channel::<()>();
+        let (step, stepped) = mpsc::channel::<()>();
+        let (path, lines) = (file.to_path_buf(), seen.clone());
+        let reader = thread::spawn(move || {
+            tail(&path, &is_done, &move |line| {
+                lines.lock().unwrap().push(line.to_string());
+                let _ = step.send(());
+            })
+        });
+
+        game.write_all("Reading 2 jars\nDownloading Fabric Lo".as_bytes())
+            .unwrap();
+        stepped.recv().unwrap();
+        assert_eq!(vec!["Reading 2 jars"], *seen.lock().unwrap());
+        game.write_all("ader 0.19.5\r\nStarting möd\nhalf".as_bytes()).unwrap();
+        drop(done);
+        reader.join().unwrap();
+        assert_eq!(
+            vec!["Reading 2 jars", "Downloading Fabric Loader 0.19.5", "Starting möd"],
+            *seen.lock().unwrap()
+        );
+    }
+
+    #[test]
+    fn names_a_progress_file_only_when_asked() {
+        use std::process;
+
+        use serde_json::json;
+
+        use super::Namespace;
+
+        let game = Namespace::of(process::id());
+        let mut request = json!({ "command": "load" });
+        let silent = ModLoader::new(process::id(), "modloader.jar");
+        assert!(silent.progress_file(&game, &mut request).unwrap().is_none());
+        assert_eq!(json!({ "command": "load" }), request);
+
+        let lines = silent
+            .with_progress(|_| {})
+            .progress_file(&game, &mut request)
+            .unwrap()
+            .unwrap();
+        assert_eq!(json!(lines.to_str().unwrap()), request["progress"]);
+        assert!(!lines.exists());
     }
 
     #[test]

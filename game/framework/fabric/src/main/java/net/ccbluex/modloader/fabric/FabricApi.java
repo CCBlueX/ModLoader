@@ -22,6 +22,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import net.ccbluex.modloader.Progress;
 
 /**
  * Fabric API: a jar of modules, each a mod of its own. A game Fabric did not start gets only the modules a mod uses,
@@ -46,6 +47,7 @@ final class FabricApi {
     /** Reads the modules of the jar, unpacked once into {@code directory}. */
     FabricApi(Path jar, Path directory) throws IOException {
         if (!Files.isDirectory(directory)) {
+            Progress.report("Unpacking Fabric API");
             unpack(jar, directory);
         }
         try (Stream<Path> jars = Files.list(directory)) {

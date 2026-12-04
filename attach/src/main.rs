@@ -83,6 +83,7 @@ fn run(arguments: Arguments) -> Result<bool, Box<dyn Error>> {
     } else {
         ModLoader::new(pid, agent)
     };
+    let loader = loader.with_progress(|step| eprintln!("{step}"));
     let mut is_done = true;
     match arguments.command {
         Command::Load { properties, jars } => {

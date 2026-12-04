@@ -63,7 +63,9 @@ quilt or forge, another session's game test included.
 - The loader's request and answers are JSON: the records at the top of the Java `ModLoader` and the serde types in
   `attach/src/lib.rs` change together. A launcher pairs its crate with the newest agent on Maven of the same
   major.minor, so within one a request keeps its fields and their meaning and an answer only gains fields; anything
-  else is a new minor in both places.
+  else is a new minor in both places. The one field a request may lack is `progress`, the file as the game sees it
+  that `Progress.report` appends a line per step to (`ModLoader::with_progress` names it and `tail` reads it): an
+  older loader ignores it, and without it the loader writes nothing.
 - One `load` is one request with all its jars, and what `ModLoader.load` does with them is in this order: system
   properties, reading every jar (one that is no mod refuses all), leaving out what the game has (`present`) and
   what a framework that did not start the game supplies itself (`Framework.bringsIn`), opening the rest,

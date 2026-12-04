@@ -38,6 +38,9 @@ loaded.notes;   // what the user should know
 
 loader.mods()?; // what was loaded this way
 loader.unload("mymod")?;
+
+// A load can take a minute. The game tells its steps meanwhile: "Downloading Fabric Loader 0.19.5", ...
+let loader = loader.with_progress(|step| println!("{step}"));
 ```
 
 ### On the command line
@@ -54,6 +57,8 @@ macOS):
 ./modloader unload mymod
 ./modloader --pid 4242 list                     # when several instances run, or one started as server.jar
 ```
+
+While a `load` or `unload` runs, the steps the game takes are printed to standard error.
 
 [How it works](docs/how-it-works.md) has the rest:
 
