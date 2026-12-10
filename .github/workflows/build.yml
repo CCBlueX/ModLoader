@@ -8,6 +8,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: write
 
@@ -44,6 +48,11 @@ jobs:
           distribution: temurin
           java-version: 25
       - uses: gradle/actions/setup-gradle@v6
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            attach
+            game/native
       - name: Take the version from the tag
         if: github.ref_type == 'tag'
         # Every Gradle step below reads it as -PmodloaderVersion.
@@ -70,6 +79,7 @@ jobs:
         with:
           name: ${{ matrix.program }}
           path: release/*
+          retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
           name: native-${{ matrix.platform }}
@@ -110,21 +120,12 @@ jobs:
             -PmavenUrl=https://maven.ccbluex.net/${{ github.ref_type == 'tag' && 'releases' || 'snapshots' }}
           cp game/agent/build/libs/modloader.jar api/build/libs/modloader-api.jar release/
       - name: Publish the release
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            gh release create "$GITHUB_REF_NAME" release/* \
-              --title "${GITHUB_REF_NAME#v}" \
-              --generate-notes \
-              --verify-tag
-          else
-            # Recreated, as an existing release cannot move its tag to the new commit.
-            gh release delete snapshot --cleanup-tag --yes || true
-            gh release create snapshot release/* \
-              --title "Snapshot" \
-              --notes "Automatic build of \`${GITHUB_SHA::7}\` from \`main\`." \
-              --prerelease \
-              --target "$GITHUB_SHA"
-          fi
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --title "${GITHUB_REF_NAME#v}" \
+            --generate-notes \
+            --verify-tag
