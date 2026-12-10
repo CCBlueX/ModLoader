@@ -44,6 +44,11 @@ jobs:
           distribution: temurin
           java-version: 25
       - uses: gradle/actions/setup-gradle@v6
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            attach
+            game/native
       - name: Take the version from the tag
         if: github.ref_type == 'tag'
         # Every Gradle step below reads it as -PmodloaderVersion.
