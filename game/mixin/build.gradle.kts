@@ -6,6 +6,7 @@ dependencies {
 
     implementation(libs.bundles.mixin) { isTransitive = false }
 
+    testImplementation(project(":bridge"))
     testImplementation(project(":loader"))
     testRuntimeOnly(libs.gson)
     testRuntimeOnly(libs.guava)

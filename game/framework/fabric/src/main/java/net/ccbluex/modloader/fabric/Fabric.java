@@ -21,6 +21,7 @@ import net.ccbluex.modloader.ModFile;
 import net.ccbluex.modloader.Progress;
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.impl.FabricLoaderImpl;
+import net.fabricmc.loader.impl.launch.FabricLauncher;
 import net.fabricmc.loader.impl.launch.FabricLauncherBase;
 import org.jspecify.annotations.Nullable;
 
@@ -29,6 +30,7 @@ import org.jspecify.annotations.Nullable;
  * @agent claude-opus-5-5
  * @agent gemini-4-neon
  * @agent deepseek-v4.1-flash
+ * @agent qwen-4-max
  */
 public final class Fabric implements Framework {
 
@@ -46,12 +48,12 @@ public final class Fabric implements Framework {
 
     @Override
     public boolean hasStartedGame() {
-        return isPresent() && !isBroughtIn();
+        return isPresent() && FabricLauncherBase.getLauncher() != null && !isBroughtIn();
     }
 
     @Override
     public boolean isLoaded(String id) {
-        return FabricLoader.getInstance().isModLoaded(id);
+        return FabricLauncherBase.getLauncher() != null && FabricLoader.getInstance().isModLoaded(id);
     }
 
     /**
@@ -87,7 +89,7 @@ public final class Fabric implements Framework {
     /** Without Knot the libraries Fabric's mods use are the game's own, which have no parent to share. */
     @Override
     public void share(UnaryOperator<ClassLoader> parent) {
-        if (!isBroughtIn()) {
+        if (hasStartedGame()) {
             Knot.share(parent);
         }
     }
@@ -189,13 +191,15 @@ public final class Fabric implements Framework {
      */
     static boolean isOwnLayer() {
         return !Framework.hasClass("org.quiltmc.loader.api.QuiltLoader")
+                && FabricLoader.getInstance() != null
                 && FabricLoader.getInstance().getClass() != FabricLoaderImpl.class;
     }
 
     /** Whether ModLoader started Fabric Loader in this game, rather than Knot at the game's start. */
     static boolean isBroughtIn() {
         // By name: a newer ModLoader has its own copy of the class.
-        return FabricLauncherBase.getLauncher().getClass().getName().equals(RunningInstance.class.getName());
+        FabricLauncher launcher = FabricLauncherBase.getLauncher();
+        return launcher != null && launcher.getClass().getName().equals(RunningInstance.class.getName());
     }
 
     @Override

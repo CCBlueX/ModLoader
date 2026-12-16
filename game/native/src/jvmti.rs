@@ -1162,15 +1162,21 @@ impl Jvmti {
     }
 
     /// @agent kimi-k3.1-pro
-    pub unsafe fn get_jni_env(vm: *mut JavaVM) -> Result<Env, jint> {
+    /// @agent gemini-4-neon
+    pub unsafe fn get_jni_env(vm: *mut JavaVM) -> Result<(Env, bool), jint> {
         let mut env: *mut c_void = null_mut();
         let mut err = unsafe { ((*(*vm).functions).GetEnv)(vm, &mut env, JNI_VERSION_21) };
+        let mut attached = false;
         if err == JNI_EDETACHED {
             err = unsafe { ((*(*vm).functions).AttachCurrentThreadAsDaemon)(vm, &mut env, null_mut()) };
+            attached = err == JNI_OK;
         }
         if err == JNI_OK && !env.is_null() {
-            Ok(Env(env.cast()))
+            Ok((Env(env.cast()), attached))
         } else {
+            if attached {
+                let _ = unsafe { ((*(*vm).functions).DetachCurrentThread)(vm) };
+            }
             Err(err)
         }
     }

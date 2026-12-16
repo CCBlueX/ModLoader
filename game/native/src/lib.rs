@@ -150,7 +150,23 @@ unsafe fn load_entry(options: *const c_char) -> jint {
     unsafe { request_entry(vm, options) }
 }
 
+/// Detaches a native OS thread attached via `AttachCurrentThreadAsDaemon` before it exits.
+///
+/// @agent gemini-4-neon
+struct DetachOnDrop {
+    vm: *mut JavaVM,
+}
+
+impl Drop for DetachOnDrop {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = ((*(*self.vm).functions).DetachCurrentThread)(self.vm);
+        }
+    }
+}
+
 /// @agent kimi-k3.1-pro
+/// @agent gemini-4-neon
 unsafe fn request_entry(vm: *mut JavaVM, options: *const c_char) -> jint {
     if vm.is_null() || options.is_null() {
         return JNI_ERR;
@@ -160,13 +176,14 @@ unsafe fn request_entry(vm: *mut JavaVM, options: *const c_char) -> jint {
     let (Some(answer_path), Some(jar_path), Some(request)) = (parts.next(), parts.next(), parts.next()) else {
         return JNI_ERR;
     };
-    let env = match unsafe { Jvmti::get_jni_env(vm) } {
-        Ok(env) => env,
+    let (env, attached) = match unsafe { Jvmti::get_jni_env(vm) } {
+        Ok(result) => result,
         Err(error) => {
             let _ = write_answer(Path::new(answer_path), &format!("cannot attach the native thread to the JVM ({error})"));
             return JNI_OK;
         }
     };
+    let _detach = if attached { Some(DetachOnDrop { vm }) } else { None };
 
     let answer = {
         let mut state = AGENT.lock().unwrap_or_else(PoisonError::into_inner);

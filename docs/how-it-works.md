@@ -139,8 +139,10 @@ together with the mod's, as they would have at startup. Unloading the mod puts t
    field without reading the constructor's arguments: it runs then, once, for that object, as Fabric API's
    networking does for a connection that was open before Fabric came in. Otherwise the field starts at zero or null
    there, and the values of a mod's fields go with the mod when it unloads.
-4. A mixin that overrides a method its target only inherits, changes a constructor before the `super(...)` call, or
-   appends code to a static initializer that sets a final field: the mod is refused with the reason. A change inside
+4. A mixin that overrides a method its target only inherits, changes a constructor that has no `super(...)` call or
+   makes an unsupported change before `super(...)` (such as control flow crossing `super(...)` or a `@WrapOperation`
+   there), or appends code to a static initializer that sets a final field: the mod is refused with the reason. A change
+   inside
    a static initializer that ran has nothing left to change; it is left out and `load` says so. A `@WrapOperation`
    there whose value went into a field of the class still runs, with the field's value as what the call returned, so a
    handler that changes the object it got changes the one the game holds (Fabric API's payload codecs).

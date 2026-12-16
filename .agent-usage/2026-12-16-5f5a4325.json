@@ -1,0 +1,25 @@
+{
+  "date": "2026-12-16",
+  "change": "fix: detach native threads and rewrite constructor prefixes",
+  "tool": "antigravity, opencode",
+  "models": [
+    {
+      "model": "qwen-4-max",
+      "provider": "opencode-go",
+      "tokens": { "input": 4932, "cachedInput": 281112332, "cacheWrite": 3610784, "output": 425306 },
+      "usd": 29.77
+    },
+    {
+      "model": "gemini-4-neon",
+      "provider": "google",
+      "tokens": { "input": 979412, "cachedInput": 61605040, "cacheWrite": 0, "output": 183319 },
+      "usd": 14.93
+    },
+    {
+      "model": "deepseek-v4.1-flash-free",
+      "provider": "opencode",
+      "tokens": { "input": 4360729, "cachedInput": 40696832, "cacheWrite": 0, "output": 348604 },
+      "usd": 0.00
+    }
+  ]
+}

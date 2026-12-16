@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 import org.objectweb.asm.ClassReader;
@@ -54,6 +55,9 @@ import org.objectweb.asm.tree.analysis.Frame;
  *
  * @agent claude-fable-5-2
  * @agent claude-opus-5-5
+ * @agent deepseek-v4.1-flash-free
+ * @agent qwen-4-max
+ * @agent gemini-4-neon
  */
 final class Outliner {
 
@@ -83,6 +87,7 @@ final class Outliner {
     }
 
     private final ClassFiles classes;
+    private final ClassFiles game;
     private final ClassNode baseline;
     private final ClassNode companion = new ClassNode();
     private final Map<String, MethodNode> added = new LinkedHashMap<>();
@@ -90,8 +95,9 @@ final class Outliner {
     private final List<String> skipped = new ArrayList<>();
     private @Nullable String initializer;
 
-    private Outliner(ClassFiles classes, ClassNode baseline, String companionName) {
+    private Outliner(ClassFiles classes, ClassFiles game, ClassNode baseline, String companionName) {
         this.classes = classes;
+        this.game = game;
         this.baseline = baseline;
         companion.version = baseline.version;
         companion.access = Opcodes.ACC_PUBLIC | Opcodes.ACC_FINAL | Opcodes.ACC_SYNTHETIC;
@@ -102,19 +108,40 @@ final class Outliner {
 
     /**
      * @param classes class files of the game and the mods
+     * @param game class files of the game, without the mods
      * @param baseline the class as the game defined it, read with expanded frames; its own Mixin may have changed it
      * @param mixed the same class after Mixin, read with expanded frames
      * @param isRelaxed whether a mod outside its own framework mixes into the class: then a change of a method that
      *                  a loaded class cannot take is left out, and the method stays as the game defined it
      * @throws UnsupportedOperationException when the mixins ask for what a loaded class cannot do
      */
-    static Outline outline(ClassFiles classes, ClassNode baseline, ClassNode mixed, String companionName,
-            boolean isRelaxed, boolean isInitialized) {
-        Outliner outliner = new Outliner(classes, baseline, companionName);
+    static Outline outline(ClassFiles classes, ClassFiles game, ClassNode baseline, ClassNode mixed,
+            String companionName, boolean isRelaxed, boolean isInitialized) {
+        Outliner outliner = new Outliner(classes, game, baseline, companionName);
         rename(baseline, mixed);
         outliner.initializeFields(mixed);
         Map<String, MethodNode> unchanged = new LinkedHashMap<>();
         baseline.methods.forEach(method -> unchanged.put(method.name + method.desc, method));
+        Set<String> existingFields = new HashSet<>();
+        baseline.fields.forEach(field -> existingFields.add(field.name + field.desc));
+        // Move added methods to the companion first so a constructor prefix changed before super(...) can link to them.
+        for (MethodNode method : mixed.methods) {
+            if (unchanged.containsKey(method.name + method.desc) || method.name.equals("<clinit>")) {
+                continue;
+            }
+            int moved = outliner.companion.methods.size();
+            try {
+                if (method.instructions.size() > 0) {
+                    outliner.add(method);
+                }
+            } catch (UnsupportedOperationException e) {
+                if (!isRelaxed) {
+                    throw e;
+                }
+                outliner.companion.methods.subList(moved, outliner.companion.methods.size()).clear();
+                outliner.skipped.add(e.getMessage());
+            }
+        }
         List<MethodNode> methods = new ArrayList<>();
         for (MethodNode method : mixed.methods) {
             MethodNode before = unchanged.remove(method.name + method.desc);
@@ -126,14 +153,12 @@ final class Outliner {
                         methods.add(before);
                     }
                 } else if (before == null) {
-                    if (method.instructions.size() > 0) {
-                        outliner.add(method);
-                    }
+                    // Handled above.
                 } else if (code(before, 0, before.instructions.size())
                         .equals(code(method, 0, method.instructions.size()))) {
                     methods.add(before);
                 } else if (method.name.equals("<init>")) {
-                    methods.add(outliner.splitConstructor(before, method));
+                    methods.add(outliner.splitConstructor(before, method, existingFields));
                 } else {
                     methods.add(outliner.trampoline(before,
                             outliner.move(method, method.name, method.instructions, method.tryCatchBlocks)));
@@ -156,10 +181,8 @@ final class Outliner {
 
         List<String> interfaces = new ArrayList<>(mixed.interfaces);
         interfaces.removeAll(baseline.interfaces);
-        Set<String> existing = new HashSet<>();
-        baseline.fields.forEach(field -> existing.add(field.name + field.desc));
         List<String> addedFields = mixed.fields.stream()
-                .filter(field -> !existing.contains(field.name + field.desc))
+                .filter(field -> !existingFields.contains(field.name + field.desc))
                 .map(field -> field.name)
                 .toList();
         return new Outline(baseline, outliner.companion, interfaces, outliner.added, outliner.initializer,
@@ -514,36 +537,464 @@ final class Outliner {
     }
 
     /**
+     * A constructor prefix copied into the baseline before mutating it, so a failure leaves the baseline untouched.
+     *
+     * @agent gemini-4-neon
+     */
+    private record Prefix(InsnList instructions, List<TryCatchBlockNode> tryCatchBlocks) {
+    }
+
+    /**
      * A constructor has to call its super constructor itself. What follows that call runs on an initialized
      * object like any method, so that part moves.
      */
-    private MethodNode splitConstructor(MethodNode before, MethodNode after) {
+    private MethodNode splitConstructor(MethodNode before, MethodNode after, Set<String> existingFields) {
         int beforeCut = superCall(before);
         int afterCut = superCall(after);
         String where = baseline.name.replace('/', '.');
-        if (beforeCut < 0 || afterCut < 0 || !code(before, 0, beforeCut + 1).equals(code(after, 0, afterCut + 1))) {
+        if (beforeCut < 0 || afterCut < 0) {
             throw new UnsupportedOperationException(
-                    "a mixin changes a constructor of " + where + " before its super call");
+                    "a mixin changes a constructor of " + where + " that has no super call");
         }
-        AbstractInsnNode[] prefix = before.instructions.toArray();
-        for (int i = 0; i <= beforeCut; i++) {
-            int opcode = prefix[i].getOpcode();
-            if (prefix[i] instanceof IincInsnNode || opcode >= Opcodes.ISTORE && opcode <= Opcodes.ASTORE) {
-                // The moved part would read a local variable it never got.
-                throw new UnsupportedOperationException(
-                        "a constructor of " + where + " keeps a local variable across its super call");
-            }
-        }
+        boolean isPrefixSame = code(before, 0, beforeCut + 1).equals(code(after, 0, afterCut + 1));
+        Prefix replacedPrefix = isPrefixSame ? null : buildPrefix(after, afterCut, existingFields, where);
         MethodNode rest = move(after, "init", new InsnList(), new ArrayList<>());
         copy(after, afterCut + 1, rest, where);
 
-        for (int i = prefix.length - 1; i > beforeCut; i--) {
-            before.instructions.remove(prefix[i]);
+        Map<Integer, Type> live = null;
+        if (hasStoreBeforeSuper(after, afterCut)) {
+            List<Integer> nullSlots = new ArrayList<>();
+            live = liveLocals(after, afterCut, where, nullSlots);
+            rest = passLiveLocals(rest, after.maxLocals, live, nullSlots);
         }
-        before.tryCatchBlocks.removeIf(block -> !before.instructions.contains(block.start)
-                || !before.instructions.contains(block.end) || !before.instructions.contains(block.handler));
-        call(before, rest);
+
+        if (replacedPrefix != null) {
+            before.instructions = replacedPrefix.instructions();
+            before.tryCatchBlocks = replacedPrefix.tryCatchBlocks();
+        } else {
+            AbstractInsnNode[] prefix = before.instructions.toArray();
+            for (int i = prefix.length - 1; i > beforeCut; i--) {
+                before.instructions.remove(prefix[i]);
+            }
+            before.tryCatchBlocks.removeIf(block -> !before.instructions.contains(block.start)
+                    || !before.instructions.contains(block.end) || !before.instructions.contains(block.handler));
+        }
+        before.maxStack = Math.max(before.maxStack, after.maxStack);
+        before.maxLocals = Math.max(before.maxLocals, after.maxLocals);
+        if (live == null) {
+            call(before, rest);
+        } else {
+            callLive(before, rest, live);
+        }
         return before;
+    }
+
+    private static boolean hasStoreBeforeSuper(MethodNode constructor, int cut) {
+        AbstractInsnNode[] code = constructor.instructions.toArray();
+        for (int i = 0; i <= cut; i++) {
+            int opcode = code[i].getOpcode();
+            if (code[i] instanceof IincInsnNode || opcode >= Opcodes.ISTORE && opcode <= Opcodes.ASTORE) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Local variables read after the super call with their types immediately after it. Slots guaranteed to hold
+     * {@code null} go into {@code nullSlots} so the moved body initializes them with {@code aconst_null} instead
+     * of losing their null type behind {@code Object}.
+     */
+    private Map<Integer, Type> liveLocals(
+            MethodNode constructor, int cut, String where, List<Integer> nullSlots) {
+        AbstractInsnNode[] code = constructor.instructions.toArray();
+        Set<Integer> readAfter = new TreeSet<>();
+        for (int i = cut + 1; i < code.length; i++) {
+            if (code[i] instanceof IincInsnNode increment) {
+                readAfter.add(increment.var);
+            } else if (code[i] instanceof VarInsnNode load
+                    && load.getOpcode() >= Opcodes.ILOAD && load.getOpcode() <= Opcodes.ALOAD) {
+                readAfter.add(load.var);
+            }
+        }
+        if (readAfter.isEmpty()) {
+            return Map.of();
+        }
+        Frame<BasicValue>[] frames;
+        try {
+            frames = new Analyzer<>(new PreciseInterpreter()).analyze(baseline.name, constructor);
+        } catch (AnalyzerException _) {
+            throw new UnsupportedOperationException(
+                    "a constructor of " + where + " keeps a local variable across its super call");
+        }
+        Frame<BasicValue> afterSuper = cut + 1 < frames.length ? frames[cut + 1] : null;
+        if (afterSuper == null) {
+            throw new UnsupportedOperationException(
+                    "a constructor of " + where + " keeps a local variable across its super call");
+        }
+        Map<Integer, Type> live = new LinkedHashMap<>();
+        for (int slot : readAfter) {
+            BasicValue value = afterSuper.getLocal(slot);
+            Type type = value == null ? null : value.getType();
+            if (type == null) {
+                continue;
+            }
+            if (BasicInterpreter.NULL_TYPE.equals(type)) {
+                nullSlots.add(slot);
+            } else {
+                if (!isTypeGameVisible(type)) {
+                    throw new UnsupportedOperationException(
+                            "a constructor of " + where + " keeps a local variable across its super call");
+                }
+                live.put(slot, type);
+            }
+        }
+        return live;
+    }
+
+    /**
+     * Gives the moved part its live locals as arguments and copies them into their shifted original slots,
+     * preserving relative slot layout if the body later reuses slots for two-word values.
+     */
+    private MethodNode passLiveLocals(
+            MethodNode rest, int originalMaxLocals, Map<Integer, Type> live, List<Integer> nullSlots) {
+        StringBuilder desc = new StringBuilder("(");
+        int paramSlots = 0;
+        for (Type type : live.values()) {
+            desc.append(type.getDescriptor());
+            paramSlots += type.getSize();
+        }
+        desc.append(")V");
+        if (paramSlots > 0) {
+            for (AbstractInsnNode instruction : rest.instructions) {
+                if (instruction instanceof VarInsnNode variable) {
+                    variable.var += paramSlots;
+                } else if (instruction instanceof IincInsnNode increment) {
+                    increment.var += paramSlots;
+                }
+            }
+        }
+        InsnList prologue = new InsnList();
+        for (int nullSlot : nullSlots) {
+            prologue.add(new InsnNode(Opcodes.ACONST_NULL));
+            prologue.add(new VarInsnNode(Opcodes.ASTORE, nullSlot + paramSlots));
+        }
+        int param = 0;
+        for (Map.Entry<Integer, Type> entry : live.entrySet()) {
+            Type type = entry.getValue();
+            prologue.add(new VarInsnNode(type.getOpcode(Opcodes.ILOAD), param));
+            prologue.add(new VarInsnNode(type.getOpcode(Opcodes.ISTORE), entry.getKey() + paramSlots));
+            param += type.getSize();
+        }
+        rest.instructions.insert(prologue);
+        rest.desc = desc.toString();
+        rest.maxLocals = originalMaxLocals + paramSlots;
+        rest.maxStack = Math.max(rest.maxStack, 2);
+        MethodNode computed = recompute(rest);
+        companion.methods.set(companion.methods.indexOf(rest), computed);
+        return computed;
+    }
+
+    /** Appends a call of the companion method with the live locals after the super call. */
+    private void callLive(MethodNode method, MethodNode moved, Map<Integer, Type> live) {
+        method.localVariables = null;
+        method.visibleLocalVariableAnnotations = null;
+        method.invisibleLocalVariableAnnotations = null;
+        int stack = 0;
+        for (Map.Entry<Integer, Type> entry : live.entrySet()) {
+            Type type = entry.getValue();
+            method.instructions.add(new VarInsnNode(type.getOpcode(Opcodes.ILOAD), entry.getKey()));
+            stack += type.getSize();
+        }
+        method.instructions.add(new InvokeDynamicInsnNode(
+                moved.name, moved.desc, Rewriter.LINK, "companion", companion.name.replace('/', '.')));
+        method.instructions.add(new InsnNode(Opcodes.RETURN));
+        method.maxStack = Math.max(method.maxStack, Math.max(stack, 2));
+    }
+
+    /**
+     * Keeps the exact class of a value where the code's paths meet, so a stored local keeps its type.
+     *
+     * @agent qwen-4-max
+     * @agent gemini-4-neon
+     */
+    private final class PreciseInterpreter extends BasicInterpreter {
+        PreciseInterpreter() {
+            super(Opcodes.ASM9);
+        }
+
+        @Override
+        public BasicValue newValue(@Nullable Type type) {
+            if (type != null && (type.getSort() == Type.OBJECT || type.getSort() == Type.ARRAY)) {
+                return new BasicValue(type);
+            }
+            return super.newValue(type);
+        }
+
+        @Override
+        public BasicValue binaryOperation(AbstractInsnNode insn, BasicValue value1, BasicValue value2)
+                throws AnalyzerException {
+            if (insn.getOpcode() == Opcodes.AALOAD && value1.getType() != null
+                    && value1.getType().getSort() == Type.ARRAY) {
+                return newValue(Type.getType(value1.getType().getDescriptor().substring(1)));
+            }
+            return super.binaryOperation(insn, value1, value2);
+        }
+
+        @Override
+        public BasicValue merge(BasicValue first, BasicValue second) {
+            if (first.equals(second)) {
+                return first;
+            }
+            Type a = first.getType();
+            Type b = second.getType();
+            if (a != null && b != null) {
+                boolean aRef = a.getSort() == Type.OBJECT || a.getSort() == Type.ARRAY;
+                boolean bRef = b.getSort() == Type.OBJECT || b.getSort() == Type.ARRAY;
+                if (aRef && bRef) {
+                    if (NULL_TYPE.equals(a)) {
+                        return second;
+                    }
+                    if (NULL_TYPE.equals(b)) {
+                        return first;
+                    }
+                    if (a.getSort() == Type.OBJECT && b.getSort() == Type.OBJECT) {
+                        String name = a.getInternalName();
+                        String other = b.getInternalName();
+                        while (name != null) {
+                            if (classes.isSubclass(other, name)) {
+                                return new BasicValue(Type.getObjectType(name));
+                            }
+                            ClassNode node = classes.get(name);
+                            name = node == null || (node.access & Opcodes.ACC_INTERFACE) != 0 ? null : node.superName;
+                        }
+                    }
+                    return BasicValue.REFERENCE_VALUE;
+                }
+            }
+            return super.merge(first, second);
+        }
+    }
+
+    /**
+     * Builds the replacement prefix up to the super call without mutating {@code before}, rewriting calls to
+     * mixin-added static members on the baseline through {@code Bridge.link}.
+     */
+    private Prefix buildPrefix(MethodNode after, int cut, Set<String> existingFields, String where) {
+        AbstractInsnNode[] code = after.instructions.toArray();
+        Map<LabelNode, LabelNode> labels = new HashMap<>();
+        for (int i = 0; i <= cut; i++) {
+            if (code[i] instanceof LabelNode label) {
+                labels.put(label, new LabelNode());
+            }
+        }
+        List<TryCatchBlockNode> tryCatchBlocks = new ArrayList<>();
+        for (TryCatchBlockNode block : after.tryCatchBlocks) {
+            boolean hasStart = labels.containsKey(block.start);
+            boolean hasEnd = labels.containsKey(block.end);
+            boolean hasHandler = labels.containsKey(block.handler);
+            if (hasStart != hasEnd || hasStart != hasHandler) {
+                throw new UnsupportedOperationException(
+                        "a try block in " + where + " spans code a mixin changes before a super call");
+            }
+            if (hasStart) {
+                if (block.type != null && !isGameVisible(block.type)) {
+                    throw new UnsupportedOperationException(
+                            "a mixin changes a constructor of " + where + " before its super call");
+                }
+                tryCatchBlocks.add(new TryCatchBlockNode(
+                        labels.get(block.start), labels.get(block.end), labels.get(block.handler), block.type));
+            }
+        }
+        InsnList instructions = new InsnList();
+        for (int i = 0; i <= cut; i++) {
+            AbstractInsnNode instruction = code[i];
+            switch (instruction) {
+                case LineNumberNode line -> {
+                    if (labels.containsKey(line.start)) {
+                        instructions.add(line.clone(labels));
+                    }
+                }
+                case LabelNode _ -> instructions.add(instruction.clone(labels));
+                case FrameNode frame -> {
+                    if (!isFrameGameVisible(frame, labels)) {
+                        throw new UnsupportedOperationException(
+                                "a mixin changes a constructor of " + where + " before its super call");
+                    }
+                    instructions.add(frame.clone(labels));
+                }
+                case JumpInsnNode jump -> {
+                    if (!labels.containsKey(jump.label)) {
+                        throw new UnsupportedOperationException(
+                                "code a mixin changes in " + where + " jumps past a super call");
+                    }
+                    instructions.add(jump.clone(labels));
+                }
+                case TableSwitchInsnNode table -> {
+                    if (!labels.containsKey(table.dflt) || !labels.keySet().containsAll(table.labels)) {
+                        throw new UnsupportedOperationException(
+                                "code a mixin changes in " + where + " jumps past a super call");
+                    }
+                    instructions.add(table.clone(labels));
+                }
+                case LookupSwitchInsnNode lookup -> {
+                    if (!labels.containsKey(lookup.dflt) || !labels.keySet().containsAll(lookup.labels)) {
+                        throw new UnsupportedOperationException(
+                                "code a mixin changes in " + where + " jumps past a super call");
+                    }
+                    instructions.add(lookup.clone(labels));
+                }
+                case MethodInsnNode call -> {
+                    if (!areDescriptorTypesGameVisible(call.desc)) {
+                        throw new UnsupportedOperationException(
+                                "a mixin changes a constructor of " + where + " before its super call");
+                    }
+                    if (call.owner.equals(baseline.name)) {
+                        MethodNode moved = added.get(call.name + call.desc);
+                        if (moved != null) {
+                            if (call.getOpcode() != Opcodes.INVOKESTATIC) {
+                                throw new UnsupportedOperationException(
+                                        "a mixin changes a constructor of " + where + " before its super call");
+                            }
+                            instructions.add(new InvokeDynamicInsnNode(moved.name, call.desc, Rewriter.LINK,
+                                    "companion", companion.name.replace('/', '.')));
+                            break;
+                        }
+                    } else if (!isGameVisible(call.owner)) {
+                        throw new UnsupportedOperationException(
+                                "a mixin changes a constructor of " + where + " before its super call");
+                    }
+                    instructions.add(call.clone(labels));
+                }
+                case FieldInsnNode field -> {
+                    if (!areDescriptorTypesGameVisible(field.desc)) {
+                        throw new UnsupportedOperationException(
+                                "a mixin changes a constructor of " + where + " before its super call");
+                    }
+                    if (field.owner.equals(baseline.name) && !existingFields.contains(field.name + field.desc)) {
+                        if (field.getOpcode() == Opcodes.GETSTATIC) {
+                            instructions.add(new InvokeDynamicInsnNode(field.name, "()" + field.desc, Rewriter.LINK,
+                                    "getstatic", where));
+                            break;
+                        }
+                        if (field.getOpcode() == Opcodes.PUTSTATIC) {
+                            instructions.add(new InvokeDynamicInsnNode(field.name, "(" + field.desc + ")V",
+                                    Rewriter.LINK, "putstatic", where));
+                            break;
+                        }
+                        throw new UnsupportedOperationException(
+                                "a mixin changes a constructor of " + where + " before its super call");
+                    }
+                    if (!isGameVisible(field.owner)) {
+                        throw new UnsupportedOperationException(
+                                "a mixin changes a constructor of " + where + " before its super call");
+                    }
+                    instructions.add(field.clone(labels));
+                }
+                case InvokeDynamicInsnNode dynamic -> {
+                    if (!isInvokeDynamicGameVisible(dynamic)) {
+                        throw new UnsupportedOperationException(
+                                "a mixin changes a constructor of " + where + " before its super call");
+                    }
+                    instructions.add(dynamic.clone(labels));
+                }
+                case TypeInsnNode type -> {
+                    if (!isGameVisible(type.desc)) {
+                        throw new UnsupportedOperationException(
+                                "a mixin changes a constructor of " + where + " before its super call");
+                    }
+                    instructions.add(type.clone(labels));
+                }
+                case MultiANewArrayInsnNode array -> {
+                    if (!areDescriptorTypesGameVisible(array.desc)) {
+                        throw new UnsupportedOperationException(
+                                "a mixin changes a constructor of " + where + " before its super call");
+                    }
+                    instructions.add(array.clone(labels));
+                }
+                case LdcInsnNode ldc -> {
+                    if (ldc.cst instanceof Type type && !isTypeGameVisible(type)) {
+                        throw new UnsupportedOperationException(
+                                "a mixin changes a constructor of " + where + " before its super call");
+                    }
+                    instructions.add(ldc.clone(labels));
+                }
+                default -> instructions.add(instruction.clone(labels));
+            }
+        }
+        return new Prefix(instructions, tryCatchBlocks);
+    }
+
+    private boolean isInvokeDynamicGameVisible(InvokeDynamicInsnNode dynamic) {
+        if (!areDescriptorTypesGameVisible(dynamic.desc)
+                || !isGameVisible(dynamic.bsm.getOwner())
+                || !areDescriptorTypesGameVisible(dynamic.bsm.getDesc())) {
+            return false;
+        }
+        for (Object arg : dynamic.bsmArgs) {
+            if (arg instanceof Handle handle) {
+                if (!isGameVisible(handle.getOwner()) || !areDescriptorTypesGameVisible(handle.getDesc())) {
+                    return false;
+                }
+                if (handle.getOwner().equals(baseline.name) && added.containsKey(handle.getName() + handle.getDesc())) {
+                    return false;
+                }
+            } else if (arg instanceof Type type && !isTypeGameVisible(type)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean isFrameGameVisible(FrameNode frame, Map<LabelNode, LabelNode> labels) {
+        return isFrameListGameVisible(frame.local, labels) && isFrameListGameVisible(frame.stack, labels);
+    }
+
+    private boolean isFrameListGameVisible(@Nullable List<Object> entries, Map<LabelNode, LabelNode> labels) {
+        if (entries == null) {
+            return true;
+        }
+        for (Object entry : entries) {
+            if (entry instanceof String name && !isGameVisible(name)) {
+                return false;
+            }
+            if (entry instanceof LabelNode label && !labels.containsKey(label)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean areDescriptorTypesGameVisible(String descriptor) {
+        return isTypeGameVisible(Type.getType(descriptor));
+    }
+
+    private boolean isTypeGameVisible(Type type) {
+        return switch (type.getSort()) {
+            case Type.METHOD -> {
+                for (Type arg : type.getArgumentTypes()) {
+                    if (!isTypeGameVisible(arg)) {
+                        yield false;
+                    }
+                }
+                yield isTypeGameVisible(type.getReturnType());
+            }
+            case Type.ARRAY -> isTypeGameVisible(type.getElementType());
+            case Type.OBJECT -> isGameVisible(type.getInternalName());
+            default -> true;
+        };
+    }
+
+    private boolean isGameVisible(String internalName) {
+        if (internalName.startsWith("[")) {
+            return isTypeGameVisible(Type.getType(internalName));
+        }
+        return internalName.equals(baseline.name)
+                || internalName.startsWith("java/")
+                || internalName.startsWith("javax/")
+                || internalName.startsWith("jdk/")
+                || internalName.startsWith("sun/")
+                || game.get(internalName) != null;
     }
 
     /** Index of the call that initializes {@code this}, skipping the constructors of objects made for its arguments. */

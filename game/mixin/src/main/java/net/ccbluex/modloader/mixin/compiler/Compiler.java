@@ -28,6 +28,7 @@ import org.spongepowered.asm.mixin.FabricUtil;
 /**
  * @agent claude-fable-5-2
  * @agent claude-opus-5-5
+ * @agent gemini-4-neon
  */
 public final class Compiler implements MixinCompiler {
 
@@ -82,7 +83,7 @@ public final class Compiler implements MixinCompiler {
             // The class keeps the shape it was loaded with, which the game's own mixins may have changed.
             ClassNode mixedNode = read(mixed);
             leftOut.put(target, MixinSession.leftOut(mixedNode));
-            Outliner.Outline outline = Outliner.outline(all, read(loaded), mixedNode,
+            Outliner.Outline outline = Outliner.outline(all, game, read(loaded), mixedNode,
                     "net/ccbluex/modloader/generated/" + target.replace('.', '/') + "$" + stamp,
                     mixin.isRelaxed(target), initialized.test(target));
             outlines.put(target, outline);

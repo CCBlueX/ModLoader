@@ -30,6 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * @agent claude-fable-5-2
  * @agent claude-opus-5-5
+ * @agent deepseek-v4.1-flash-free
+ * @agent qwen-4-max
  */
 class MixinSessionTest {
     /**
@@ -87,12 +89,18 @@ class MixinSessionTest {
      */
     private static final class MixedClassLoader extends ClassLoader {
         private final Session session;
-        private final byte[] counter;
+        private final String target;
+        private final byte[] bytes;
 
-        MixedClassLoader(Session session, byte[] counter) {
+        MixedClassLoader(Session session, byte[] bytes) {
+            this(session, "game.Counter", bytes);
+        }
+
+        MixedClassLoader(Session session, String target, byte[] bytes) {
             super(MixinSessionTest.class.getClassLoader());
             this.session = session;
-            this.counter = counter;
+            this.target = target;
+            this.bytes = bytes;
         }
 
         @Override
@@ -102,13 +110,12 @@ class MixinSessionTest {
                 if (loaded != null) {
                     return loaded;
                 }
-                byte[] bytes;
                 try {
-                    bytes = name.equals("game.Counter") ? counter : session.call("generate", name);
+                    byte[] defined = name.equals(target) ? bytes : session.call("generate", name);
+                    return defined != null ? defineClass(name, defined, 0, defined.length) : super.loadClass(name, link);
                 } catch (Throwable t) {
                     throw new ClassNotFoundException(name, t);
                 }
-                return bytes != null ? defineClass(name, bytes, 0, bytes.length) : super.loadClass(name, link);
             }
         }
     }
@@ -148,6 +155,37 @@ class MixinSessionTest {
         assertEquals(1006, call(counter, "tripled"), "@WrapOperation");
         ((Resettable) counter).reset();
         assertEquals(0, call(counter, "getCount"), "duck interface");
+    }
+
+    @Test
+    void appliesAChangeBeforeASuperCall() throws Throwable {
+        byte[] originalConstructed;
+        try (InputStream in = MixinSessionTest.class.getResourceAsStream("/game/Constructed.class")) {
+            originalConstructed = in.readAllBytes();
+        }
+        Session constructor = new Session();
+        constructor.call("add", "constructor", "constructor.mixins.json", false, FabricUtil.COMPATIBILITY_LATEST);
+        byte[] constructed = constructor.call("transform", "game.Constructed", originalConstructed);
+        Class<?> type = new MixedClassLoader(constructor, "game.Constructed", constructed)
+                .loadClass("game.Constructed");
+        Object instance = type.getConstructor(int.class).newInstance(5);
+        assertEquals(15, type.getMethod("value").invoke(instance));
+        assertEquals(10, type.getMethod("base").invoke(instance));
+    }
+
+    @Test
+    void passesALocalStoredBeforeASuperCall() throws Throwable {
+        byte[] originalStored;
+        try (InputStream in = MixinSessionTest.class.getResourceAsStream("/game/Stored.class")) {
+            originalStored = in.readAllBytes();
+        }
+        Session stored = new Session();
+        stored.call("add", "stored", "stored.mixins.json", false, FabricUtil.COMPATIBILITY_LATEST);
+        byte[] mixed = stored.call("transform", "game.Stored", originalStored);
+        Class<?> type = new MixedClassLoader(stored, "game.Stored", mixed).loadClass("game.Stored");
+        Object instance = type.getConstructor(int.class).newInstance(5);
+        assertEquals(60, type.getMethod("value").invoke(instance));
+        assertEquals(6, type.getMethod("base").invoke(instance));
     }
 
     @Test
