@@ -11,9 +11,9 @@ use std::{env, process};
 
 use zip::ZipArchive;
 
-use crate::abi::{JNI_OK, JVMTI_ERROR_NONE, JValue, jobject, jsize};
+use crate::abi::{JVMTI_ERROR_NONE, JValue, jobject, jsize};
 use crate::error::{Error, Result};
-use crate::jni::Env;
+use crate::jni::{Env, LocalFrame};
 use crate::jvmti::Jvmti;
 use crate::natives::register_jvm_natives;
 use crate::refs;
@@ -22,9 +22,9 @@ static UNPACK_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// @agent gemini-4-neon
 pub(crate) unsafe fn close_loader(env: Env, loader: jobject) {
-    if unsafe { env.push_local_frame(16) } != JNI_OK {
+    let Ok(_frame) = (unsafe { LocalFrame::push(env, 16) }) else {
         return;
-    }
+    };
     let cls = unsafe { env.get_object_class(loader) };
     if !cls.is_null() {
         let close = unsafe { env.get_method_id(cls, c"close", c"()V") };
@@ -33,21 +33,11 @@ pub(crate) unsafe fn close_loader(env: Env, loader: jobject) {
         }
         let _ = unsafe { env.take_exception() };
     }
-    unsafe { env.pop_local_frame(null_mut()) };
 }
 
 /// @agent gemini-4-neon
 pub(crate) unsafe fn invoke_apply(env: Env, loader: jobject, request: &str) -> Result<String> {
-    if unsafe { env.push_local_frame(16) } != JNI_OK {
-        return Err(Error::Jni("PushLocalFrame failed"));
-    }
-    let result = unsafe { invoke_apply_inner(env, loader, request) };
-    unsafe { env.pop_local_frame(null_mut()) };
-    result
-}
-
-/// @agent gemini-4-neon
-unsafe fn invoke_apply_inner(env: Env, loader: jobject, request: &str) -> Result<String> {
+    let _frame = unsafe { LocalFrame::push(env, 16) }?;
     let cls = unsafe { env.get_object_class(loader) };
     if cls.is_null() {
         return Err(unsafe { Error::jni_or_exception(env, "cannot read ModLoader class") });
@@ -70,18 +60,9 @@ unsafe fn invoke_apply_inner(env: Env, loader: jobject, request: &str) -> Result
 /// Finds the game's class loader, unpacks lib/ from modloader.jar, loads Bridge once, and instantiates ModLoader.
 ///
 /// @agent gemini-4-neon
-pub(crate) unsafe fn start_loader(env: Env, jvmti: Jvmti, jar: &Path) -> Result<jobject> {
-    if unsafe { env.push_local_frame(64) } != JNI_OK {
-        return Err(Error::Jni("PushLocalFrame failed"));
-    }
-    let started = unsafe { start_loader_inner(env, jvmti, jar) };
-    unsafe { env.pop_local_frame(null_mut()) };
-    started
-}
-
-/// @agent gemini-4-neon
 /// @agent deepseek-v4.1-flash
-unsafe fn start_loader_inner(env: Env, jvmti: Jvmti, jar: &Path) -> Result<jobject> {
+pub(crate) unsafe fn start_loader(env: Env, jvmti: Jvmti, jar: &Path) -> Result<jobject> {
+    let _frame = unsafe { LocalFrame::push(env, 64) }?;
     let game_loader = unsafe { find_game_class_loader(env, jvmti) }?;
     let lib = unsafe { unpack_lib(env, jar) }?;
     let boot_jar = first_jar(&lib.join("boot"))?;
@@ -169,17 +150,7 @@ unsafe fn share_bridge(env: Env, loader: jobject, boot_jar: &Path) -> Result<()>
     if loader.is_null() {
         return Ok(());
     }
-    if unsafe { env.push_local_frame(16) } != JNI_OK {
-        return Err(Error::Jni("PushLocalFrame failed"));
-    }
-    let result = unsafe { share_bridge_inner(env, loader, boot_jar) };
-    unsafe { env.pop_local_frame(null_mut()) };
-    result
-}
-
-/// @agent deepseek-v4.1-flash
-/// @agent gemini-4-neon
-unsafe fn share_bridge_inner(env: Env, loader: jobject, boot_jar: &Path) -> Result<()> {
+    let _frame = unsafe { LocalFrame::push(env, 16) }?;
     let loader_cls = unsafe { env.get_object_class(loader) };
     let load_class = unsafe { env.get_method_id(loader_cls, c"loadClass", c"(Ljava/lang/String;)Ljava/lang/Class;") };
     if load_class.is_null() {
@@ -221,16 +192,9 @@ pub(crate) fn entry_bytes(jar: &Path, name: &str) -> Result<Vec<u8>> {
 
 /// @agent gemini-4-neon
 unsafe fn find_game_class_loader(env: Env, jvmti: Jvmti) -> Result<jobject> {
-    if unsafe { env.push_local_frame(64) } != JNI_OK {
-        return Err(Error::Jni("PushLocalFrame failed"));
-    }
-    let classes = match unsafe { jvmti.get_loaded_classes() } {
-        Ok(classes) => classes,
-        Err(err) => {
-            unsafe { env.pop_local_frame(null_mut()) };
-            return Err(unsafe { Error::jvmti(jvmti, "GetLoadedClasses", err) });
-        }
-    };
+    let frame = unsafe { LocalFrame::push(env, 64) }?;
+    let classes = unsafe { jvmti.get_loaded_classes() }
+        .map_err(|err| unsafe { Error::jvmti(jvmti, "GetLoadedClasses", err) })?;
     let mut found = false;
     let mut loader = null_mut();
     for cls in classes {
@@ -243,11 +207,10 @@ unsafe fn find_game_class_loader(env: Env, jvmti: Jvmti) -> Result<jobject> {
             break;
         }
     }
-    let result = unsafe { env.pop_local_frame(loader) };
     if !found {
         return Err(Error::NoMinecraft);
     }
-    Ok(result)
+    Ok(unsafe { frame.pop(loader) })
 }
 
 /// Extracts `lib/` (except `lib/native/`) from `jar` into a temporary directory scheduled for exit cleanup.

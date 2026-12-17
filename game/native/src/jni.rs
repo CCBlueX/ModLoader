@@ -5,7 +5,7 @@ use std::mem::transmute;
 use std::ptr::null_mut;
 
 use crate::abi::{
-    JNI_FALSE, JNI_SLOT_CALL_OBJECT_METHOD_A, JNI_SLOT_CALL_STATIC_OBJECT_METHOD_A, JNI_SLOT_CALL_VOID_METHOD_A,
+    JNI_FALSE, JNI_OK, JNI_SLOT_CALL_OBJECT_METHOD_A, JNI_SLOT_CALL_STATIC_OBJECT_METHOD_A, JNI_SLOT_CALL_VOID_METHOD_A,
     JNI_SLOT_DEFINE_CLASS, JNI_SLOT_DELETE_GLOBAL_REF, JNI_SLOT_DELETE_LOCAL_REF, JNI_SLOT_EXCEPTION_CHECK,
     JNI_SLOT_EXCEPTION_CLEAR, JNI_SLOT_EXCEPTION_OCCURRED, JNI_SLOT_FIND_CLASS, JNI_SLOT_GET_ARRAY_LENGTH,
     JNI_SLOT_GET_BYTE_ARRAY_REGION, JNI_SLOT_GET_METHOD_ID, JNI_SLOT_GET_OBJECT_ARRAY_ELEMENT,
@@ -16,6 +16,7 @@ use crate::abi::{
     JNI_SLOT_THROW_NEW, JNI_SLOT_UNREGISTER_NATIVES, JNIEnv, JNINativeMethod, JValue, jarray, jboolean, jbyte,
     jbyteArray, jclass, jint, jmethodID, jobject, jobjectArray, jsize, jstring, jthrowable,
 };
+use crate::error::{Error, Result};
 
 macro_rules! jni_fn {
     ($env:expr, $slot:expr, $ty:ty) => {{
@@ -107,7 +108,7 @@ impl Env {
         }
     }
 
-    pub unsafe fn push_local_frame(self, capacity: jint) -> jint {
+    unsafe fn push_local_frame(self, capacity: jint) -> jint {
         unsafe {
             let f = jni_fn!(
                 self.0,
@@ -118,7 +119,7 @@ impl Env {
         }
     }
 
-    pub unsafe fn pop_local_frame(self, result: jobject) -> jobject {
+    unsafe fn pop_local_frame(self, result: jobject) -> jobject {
         unsafe {
             let f = jni_fn!(
                 self.0,
@@ -420,6 +421,42 @@ impl Env {
             self.delete_local_ref(cls);
             self.delete_local_ref(exc);
             Some(text.unwrap_or_else(|| "unknown Java exception".to_string()))
+        }
+    }
+}
+
+/// RAII guard for a JNI local reference frame; pops with null on drop unless [`LocalFrame::pop`] returns a reference.
+///
+/// @agent gemini-4-neon
+pub(crate) struct LocalFrame {
+    env: Env,
+    popped: bool,
+}
+
+impl LocalFrame {
+    /// Pushes a JNI local frame of at least `capacity` slots.
+    ///
+    /// @agent gemini-4-neon
+    pub(crate) unsafe fn push(env: Env, capacity: jint) -> Result<Self> {
+        if unsafe { env.push_local_frame(capacity) } != JNI_OK {
+            return Err(Error::Jni("PushLocalFrame failed"));
+        }
+        Ok(Self { env, popped: false })
+    }
+
+    /// Pops the frame, promoting `result` into the enclosing frame.
+    ///
+    /// @agent gemini-4-neon
+    pub(crate) unsafe fn pop(mut self, result: jobject) -> jobject {
+        self.popped = true;
+        unsafe { self.env.pop_local_frame(result) }
+    }
+}
+
+impl Drop for LocalFrame {
+    fn drop(&mut self) {
+        if !self.popped {
+            unsafe { self.env.pop_local_frame(null_mut()) };
         }
     }
 }

@@ -12,7 +12,7 @@ use crate::abi::{
     jbyteArray, jclass, jint, jobject, jobjectArray, jsize, jstring,
 };
 use crate::error::{Error, Result};
-use crate::jni::Env;
+use crate::jni::{Env, LocalFrame};
 use crate::{os, refs, runtime};
 
 /// Thread-local capture target used while RetransformClasses fires ClassFileLoadHook.
@@ -140,13 +140,13 @@ unsafe extern "system" fn jvm_loaded_classes(raw_env: *mut JNIEnv, _cls: jclass)
         unsafe { env.throw_new(c"java/lang/IllegalStateException", "JVMTI agent not initialized") };
         return null_mut();
     };
-    if unsafe { env.push_local_frame(64) } != JNI_OK {
+    let Ok(frame) = (unsafe { LocalFrame::push(env, 64) }) else {
         return null_mut();
-    }
+    };
     let classes = match unsafe { jvmti.get_loaded_classes() } {
         Ok(classes) => classes,
         Err(err) => {
-            unsafe { env.pop_local_frame(null_mut()) };
+            drop(frame);
             let msg = format!("GetLoadedClasses failed: {}", unsafe { jvmti.error_name(err) });
             unsafe { env.throw_new(c"java/lang/IllegalStateException", &msg) };
             return null_mut();
@@ -159,7 +159,7 @@ unsafe extern "system" fn jvm_loaded_classes(raw_env: *mut JNIEnv, _cls: jclass)
             unsafe { env.set_object_array_element(array, i as jsize, cls) };
         }
     }
-    unsafe { env.pop_local_frame(array) }
+    unsafe { frame.pop(array) }
 }
 
 /// @agent gemini-4-neon
@@ -284,38 +284,37 @@ unsafe extern "system" fn jvm_redefine_classes(
     if count == 0 {
         return;
     }
-    if unsafe { env.push_local_frame(count.saturating_mul(2).saturating_add(16)) } != JNI_OK {
-        return;
-    }
-
-    let mut targets = Vec::with_capacity(count as usize);
-    let mut buffers = Vec::with_capacity(count as usize);
-    for i in 0..count {
-        let cls = unsafe { env.get_object_array_element(classes, i) };
-        let arr = unsafe { env.get_object_array_element(bytes, i) };
-        if cls.is_null() || arr.is_null() {
-            unsafe { env.pop_local_frame(null_mut()) };
-            unsafe { env.throw_new(c"java/lang/IllegalArgumentException", "null redefinition entry") };
+    let err = {
+        let Ok(frame) = (unsafe { LocalFrame::push(env, count.saturating_mul(2).saturating_add(16)) }) else {
             return;
+        };
+
+        let mut targets = Vec::with_capacity(count as usize);
+        let mut buffers = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let cls = unsafe { env.get_object_array_element(classes, i) };
+            let arr = unsafe { env.get_object_array_element(bytes, i) };
+            if cls.is_null() || arr.is_null() {
+                drop(frame);
+                unsafe { env.throw_new(c"java/lang/IllegalArgumentException", "null redefinition entry") };
+                return;
+            }
+            targets.push(cls);
+            buffers.push(unsafe { env.read_byte_array(arr) });
         }
-        targets.push(cls);
-        buffers.push(unsafe { env.read_byte_array(arr) });
-    }
 
-    let defs: Vec<JvmtiClassDefinition> = targets
-        .iter()
-        .zip(buffers.iter())
-        .map(|(&klass, buf)| JvmtiClassDefinition {
-            klass,
-            class_byte_count: buf.len() as jint,
-            class_bytes: buf.as_ptr(),
-        })
-        .collect();
+        let defs: Vec<JvmtiClassDefinition> = targets
+            .iter()
+            .zip(buffers.iter())
+            .map(|(&klass, buf)| JvmtiClassDefinition {
+                klass,
+                class_byte_count: buf.len() as jint,
+                class_bytes: buf.as_ptr(),
+            })
+            .collect();
 
-    let err = unsafe { jvmti.redefine_classes(&defs) };
-    drop(defs);
-    drop(buffers);
-    unsafe { env.pop_local_frame(null_mut()) };
+        unsafe { jvmti.redefine_classes(&defs) }
+    };
 
     if err != JVMTI_ERROR_NONE {
         let msg = format!("RedefineClasses failed: {}", unsafe { jvmti.error_name(err) });
@@ -390,9 +389,9 @@ unsafe extern "system" fn jvm_unregister_natives(raw_env: *mut JNIEnv, _cls: jcl
     if loader.is_null() {
         return;
     }
-    if unsafe { env.push_local_frame(64) } != JNI_OK {
+    let Ok(_frame) = (unsafe { LocalFrame::push(env, 64) }) else {
         return;
-    }
+    };
     if let Ok(classes) = unsafe { jvmti.get_class_loader_classes(loader) } {
         for cls in classes {
             // GetClassLoaderClasses returns initiated classes too; only unregister classes defined by this loader.
@@ -411,7 +410,6 @@ unsafe extern "system" fn jvm_unregister_natives(raw_env: *mut JNIEnv, _cls: jcl
             }
         }
     }
-    unsafe { env.pop_local_frame(null_mut()) };
 }
 
 /// @agent gemini-4-neon
