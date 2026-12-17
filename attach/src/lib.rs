@@ -182,7 +182,7 @@ impl ModLoader {
     }
 
     pub fn instance(&self) -> Result<Instance, Error> {
-        self.request(json!({ "command": "instance" }))
+        self.request(instance_request())
     }
 
     /// Whether the game has the existing `path` as this process does. Under Flatpak or in a container it may not:
@@ -200,7 +200,7 @@ impl ModLoader {
             .map(|jar| game.share(jar.as_ref()).and_then(|jar| utf8(&jar).map(str::to_owned)))
             .collect::<io::Result<Vec<String>>>()?;
         let properties: HashMap<&str, &str> = properties.iter().copied().collect();
-        self.request(json!({ "command": "load", "items": items, "properties": properties }))
+        self.request(load_request(items, properties))
     }
 
     /// Unloads a mod loaded through ModLoader and returns what the user should know about it.
@@ -209,7 +209,7 @@ impl ModLoader {
         struct Unloaded {
             notes: Vec<String>,
         }
-        let unloaded: Unloaded = self.request(json!({ "command": "unload", "item": id }))?;
+        let unloaded: Unloaded = self.request(unload_request(id))?;
         Ok(unloaded.notes)
     }
 
@@ -219,7 +219,7 @@ impl ModLoader {
         struct LoadedMods {
             mods: Vec<Mod>,
         }
-        let loaded: LoadedMods = self.request(json!({ "command": "list" }))?;
+        let loaded: LoadedMods = self.request(list_request())?;
         Ok(loaded.mods)
     }
 
@@ -262,7 +262,7 @@ impl ModLoader {
         let native = game.share(&native)?;
         let jar = game.share(&self.agent)?;
         // Read by Agent_OnAttach or ModLoader_Load: answer file, modloader.jar, then the JSON request.
-        let options = format!("{}\n{}\n{request}", utf8(&answer_in_game)?, utf8(&jar)?);
+        let options = format_options(utf8(&answer_in_game)?, utf8(&jar)?, &request.to_string());
         fs::remove_file(&answer)?;
         if self.transport != Transport::Inject {
             match attach::load_native_agent(game, utf8(&native)?, &options) {
@@ -275,6 +275,33 @@ impl ModLoader {
         let _ = fs::remove_file(&answer);
         parse(&inject::load_native_agent(game, utf8(&native)?, &options, &answer)?)
     }
+}
+
+/// @agent gemini-4-neon
+fn instance_request() -> Value {
+    json!({ "command": "instance" })
+}
+
+/// @agent gemini-4-neon
+fn load_request(items: Vec<String>, properties: HashMap<&str, &str>) -> Value {
+    json!({ "command": "load", "items": items, "properties": properties })
+}
+
+/// @agent gemini-4-neon
+fn unload_request(id: &str) -> Value {
+    json!({ "command": "unload", "item": id })
+}
+
+/// @agent gemini-4-neon
+fn list_request() -> Value {
+    json!({ "command": "list" })
+}
+
+/// Formats the three-line native agent request envelope: answer file, modloader.jar, then the JSON request.
+///
+/// @agent gemini-4-neon
+fn format_options(answer: &str, jar: &str, request_json: &str) -> String {
+    format!("{answer}\n{jar}\n{request_json}")
 }
 
 /// Hands every complete line the game appends to `file` to `progress`, until `done` closes and the rest is read.
@@ -437,6 +464,7 @@ impl fmt::Display for Jvm {
 }
 
 /// @agent claude-fable-5-2
+/// @agent gemini-4-neon
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -623,5 +651,76 @@ mod tests {
             zip.finish().unwrap();
         }
         assert!(extract_native_agent(empty_jar.path()).is_err());
+    }
+
+    #[test]
+    fn pins_wire_request_payloads_and_native_envelope() {
+        use std::collections::HashMap;
+
+        use serde_json::{Value, from_str, json, to_string};
+
+        use super::{Mod, format_options, instance_request, list_request, load_request, unload_request};
+
+        let instance = instance_request();
+        assert_eq!(json!({ "command": "instance" }), instance);
+
+        let list = list_request();
+        assert_eq!(json!({ "command": "list" }), list);
+
+        let unload = unload_request("example");
+        assert_eq!(json!({ "command": "unload", "item": "example" }), unload);
+
+        let mut props = HashMap::new();
+        props.insert("modloader.directory", "/data/modloader");
+        let load = load_request(vec!["/mods/a.jar".to_string(), "/mods/b.jar".to_string()], props);
+        assert_eq!(
+            json!({
+                "command": "load",
+                "items": ["/mods/a.jar", "/mods/b.jar"],
+                "properties": { "modloader.directory": "/data/modloader" }
+            }),
+            load
+        );
+
+        let raw_load = to_string(&load).unwrap();
+        let envelope = format_options("/tmp/answer.txt", "/opt/modloader.jar", &raw_load);
+        let mut lines = envelope.splitn(3, '\n');
+        assert_eq!(Some("/tmp/answer.txt"), lines.next());
+        assert_eq!(Some("/opt/modloader.jar"), lines.next());
+        assert_eq!(load, from_str::<Value>(lines.next().unwrap()).unwrap());
+
+        let round_trip_instance = Instance {
+            version: "26.3".to_string(),
+            directory: Path::new("/games/mc").to_path_buf(),
+            frameworks: vec!["Fabric".to_string()],
+            is_client: true,
+        };
+        assert_eq!(
+            json!({
+                "version": "26.3",
+                "directory": "/games/mc",
+                "frameworks": ["Fabric"],
+                "isClient": true
+            }),
+            from_str::<Value>(&to_string(&round_trip_instance).unwrap()).unwrap()
+        );
+
+        let round_trip_loaded = Loaded {
+            mods: vec![Mod {
+                id: "example".to_string(),
+                framework: "Fabric".to_string(),
+                path: Path::new("/mods/example.jar").to_path_buf(),
+            }],
+            present: vec![],
+            notes: vec!["brought in Fabric".to_string()],
+        };
+        assert_eq!(
+            json!({
+                "mods": [{ "id": "example", "framework": "Fabric", "path": "/mods/example.jar" }],
+                "present": [],
+                "notes": ["brought in Fabric"]
+            }),
+            from_str::<Value>(&to_string(&round_trip_loaded).unwrap()).unwrap()
+        );
     }
 }
