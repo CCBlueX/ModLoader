@@ -22,12 +22,16 @@
 
 mod agent;
 mod attach;
+#[cfg(target_os = "linux")]
+mod elf;
 mod inject;
 mod jvm;
 mod namespace;
 mod protocol;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+mod win;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

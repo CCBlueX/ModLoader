@@ -5,14 +5,14 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::mem;
 use std::os::unix::fs::FileExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use libc::{
     PTRACE_ATTACH, PTRACE_CONT, PTRACE_DETACH, PTRACE_GETREGS, PTRACE_POKEUSER, PTRACE_SETREGS, SIGSTOP, SIGTRAP,
     WIFSTOPPED, WSTOPSIG, c_int, pid_t, ptrace, user, user_regs_struct, waitpid,
 };
-use object::{File as ObjectFile, Object, ObjectSegment, ObjectSymbol, ReadCache};
 
+use crate::elf;
 use crate::namespace::Namespace;
 
 /// Keeps the platform's injection resources alive until the answer arrives.
@@ -227,16 +227,17 @@ fn stop(pid: pid_t, signal: c_int) -> io::Result<()> {
 /// Finds an exported function in the C library mapped by the game.
 ///
 /// @agent kimi-k3.1-pro
+/// @agent gemini-4-neon
 pub(crate) fn find_function(game: &Namespace, name: &str) -> io::Result<u64> {
     let maps = fs::read_to_string(format!("/proc/{}/maps", game.host()))?;
     for line in maps.lines() {
-        let Some((start, offset, path)) = parse_mapping(line) else {
+        let Some((start, offset, path)) = elf::parse_mapping(line) else {
             continue;
         };
         if offset != 0 || !is_c_library(&path) {
             continue;
         }
-        if let Some(address) = symbol_address(&game.file(&path), start, name) {
+        if let Some(address) = elf::symbol_address(&game.file(&path), start, name) {
             return Ok(address);
         }
     }
@@ -254,43 +255,4 @@ fn is_c_library(path: &Path) -> bool {
             || name.starts_with("libdl")
             || name.starts_with("libpthread")
     })
-}
-
-/// @agent kimi-k3.1-pro
-pub(crate) fn parse_mapping(line: &str) -> Option<(u64, u64, PathBuf)> {
-    let mut fields = line.splitn(6, ' ');
-    let range = fields.next()?;
-    fields.next()?;
-    let offset = fields.next()?;
-    fields.next()?;
-    fields.next()?;
-    let path = fields.next()?.trim();
-    if path.is_empty() {
-        return None;
-    }
-    Some((
-        u64::from_str_radix(range.split_once('-')?.0, 16).ok()?,
-        u64::from_str_radix(offset, 16).ok()?,
-        PathBuf::from(path),
-    ))
-}
-
-/// The virtual address of an exported symbol in a mapped ELF file.
-///
-/// @agent kimi-k3.1-pro
-fn symbol_address(file: &Path, start: u64, name: &str) -> Option<u64> {
-    let cache = ReadCache::new(File::open(file).ok()?);
-    let elf = ObjectFile::parse(&cache).ok()?;
-    let symbol = elf
-        .dynamic_symbols()
-        .find(|symbol| symbol.is_definition() && symbol.name() == Ok(name))
-        .or_else(|| {
-            elf.symbols()
-                .find(|symbol| symbol.is_definition() && symbol.name() == Ok(name))
-        })?;
-    let vaddr = elf
-        .segments()
-        .find(|segment| segment.file_range().0 == 0)
-        .map_or(0, |segment| segment.address());
-    Some(start.wrapping_sub(vaddr).wrapping_add(symbol.address()))
 }

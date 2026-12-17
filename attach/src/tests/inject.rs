@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 use std::process;
 
-use crate::inject::os::{find_function, parse_mapping};
+use crate::elf::parse_mapping;
+use crate::inject::os::find_function;
 use crate::namespace::Namespace;
 
 /// @agent kimi-k3.1-pro

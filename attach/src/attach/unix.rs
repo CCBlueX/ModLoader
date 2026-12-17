@@ -15,8 +15,6 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::FileExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
-#[cfg(target_os = "linux")]
-use std::path::Path;
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -24,9 +22,9 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
 use libc::{_CS_DARWIN_USER_TEMP_DIR, PATH_MAX, confstr};
 use libc::{SIGQUIT, geteuid, kill, pid_t};
-#[cfg(target_os = "linux")]
-use object::{File as ObjectFile, Object, ObjectSegment, ObjectSymbol, ReadCache};
 
+#[cfg(target_os = "linux")]
+use crate::elf;
 use crate::namespace::Namespace;
 
 /// @agent claude-fable-5-2
@@ -111,7 +109,7 @@ fn enable_attach(game: &Namespace) -> io::Result<()> {
         return Ok(());
     };
     let file = game.file(&path);
-    let Some(address) = symbol_address(&file, start, "DisableAttachMechanism") else {
+    let Some(address) = elf::symbol_address(&file, start, "DisableAttachMechanism") else {
         return Ok(());
     };
     let Ok(mem) = OpenOptions::new()
@@ -154,38 +152,12 @@ fn libjvm(host: u32) -> Option<(u64, PathBuf)> {
 #[cfg(target_os = "linux")]
 pub(crate) fn parse_libjvm_map(maps: &str) -> Option<(u64, PathBuf)> {
     maps.lines().find_map(|line| {
-        let mut fields = line.splitn(6, ' ');
-        let range = fields.next()?;
-        fields.next()?;
-        let offset = fields.next()?;
-        fields.next()?;
-        fields.next()?;
-        let path = fields.next()?.trim();
-        if u64::from_str_radix(offset, 16) != Ok(0) || Path::new(path).file_name() != Some(OsStr::new("libjvm.so")) {
+        let (start, offset, path) = elf::parse_mapping(line)?;
+        if offset != 0 || path.file_name() != Some(OsStr::new("libjvm.so")) {
             return None;
         }
-        let start = u64::from_str_radix(range.split_once('-')?.0, 16).ok()?;
-        Some((start, PathBuf::from(path)))
+        Some((start, path))
     })
-}
-
-/// The virtual address of a defined symbol in the mapped ELF file.
-///
-/// @agent deepseek-v4.1-flash
-/// @agent gemini-4-neon
-#[cfg(target_os = "linux")]
-fn symbol_address(file: &Path, start: u64, name: &str) -> Option<u64> {
-    let cache = ReadCache::new(File::open(file).ok()?);
-    let elf = ObjectFile::parse(&cache).ok()?;
-    let symbol = elf
-        .symbols()
-        .find(|symbol| symbol.is_definition() && symbol.name() == Ok(name))?
-        .address();
-    let vaddr = elf
-        .segments()
-        .find(|segment| segment.file_range().0 == 0)
-        .map_or(0, |segment| segment.address());
-    Some(start.wrapping_sub(vaddr).wrapping_add(symbol))
 }
 
 /// HotSpot's choice on macOS is the user's temporary directory, whatever TMPDIR says.
