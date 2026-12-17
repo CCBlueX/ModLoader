@@ -7,10 +7,9 @@ use std::mem::transmute;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{OnceLock, PoisonError, RwLock};
 
-use crate::jvmti::{
-    Env, JNI_SLOT_DELETE_GLOBAL_REF, JNI_SLOT_NEW_GLOBAL_REF, JNIEnv, JNINativeInterface, JVMTI_ERROR_NONE, Jvmti,
-    jobject,
-};
+use crate::abi::{JNI_SLOT_DELETE_GLOBAL_REF, JNI_SLOT_NEW_GLOBAL_REF, JNIEnv, JNINativeInterface, JVMTI_ERROR_NONE, jobject};
+use crate::jni::Env;
+use crate::jvmti::Jvmti;
 
 type NewGlobalRefFn = unsafe extern "system" fn(*mut JNIEnv, jobject) -> jobject;
 type DeleteGlobalRefFn = unsafe extern "system" fn(*mut JNIEnv, jobject);

@@ -1,14 +1,22 @@
-//! OS dynamic linker queries for checking whether a native library is mapped and pinning one that cannot unmap.
+//! OS dynamic linker helper for pinning native libraries that cannot safely unmap.
+
+#[cfg(unix)]
+use std::ffi::CString;
+#[cfg(windows)]
+use std::iter::once;
+#[cfg(windows)]
+use std::ptr::null_mut;
+
+#[cfg(unix)]
+use libc::{RTLD_LAZY, RTLD_NODELETE, RTLD_NOLOAD, dlclose, dlopen};
+#[cfg(windows)]
+use windows_sys::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW};
 
 /// Marks an already-loaded native library so later dlclose/FreeLibrary calls keep it mapped in memory.
 ///
 /// @agent gemini-4-neon
 #[cfg(unix)]
 pub fn pin_library(path: &str) -> bool {
-    use std::ffi::CString;
-
-    use libc::{RTLD_LAZY, RTLD_NODELETE, RTLD_NOLOAD, dlclose, dlopen};
-
     let Ok(c_path) = CString::new(path) else {
         return false;
     };
@@ -24,11 +32,6 @@ pub fn pin_library(path: &str) -> bool {
 /// @agent gemini-4-neon
 #[cfg(windows)]
 pub fn pin_library(path: &str) -> bool {
-    use std::iter::once;
-    use std::ptr::null_mut;
-
-    use windows_sys::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW};
-
     let wide: Vec<u16> = path.encode_utf16().chain(once(0)).collect();
     let mut module = null_mut();
     unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, wide.as_ptr(), &mut module) != 0 }
