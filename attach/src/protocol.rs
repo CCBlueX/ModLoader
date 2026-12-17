@@ -1,11 +1,12 @@
 //! Wire request payloads, response records, and native agent envelope formatting shared with the Java loader.
 
 use std::collections::HashMap;
+use std::io;
 use std::path::PathBuf;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, from_str, json};
+use serde_json::{from_str, to_string};
 
 use crate::Error;
 
@@ -48,24 +49,59 @@ pub struct Mod {
     pub path: PathBuf,
 }
 
+/// JSON request matching Java's `ModLoader.Request` record.
+///
 /// @agent gemini-4-neon
-pub(crate) fn instance_request() -> Value {
-    json!({ "command": "instance" })
+#[derive(Serialize)]
+pub(crate) struct Request<'a> {
+    #[serde(flatten)]
+    command: Command<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) progress: Option<String>,
 }
 
 /// @agent gemini-4-neon
-pub(crate) fn load_request(items: Vec<String>, properties: HashMap<&str, &str>) -> Value {
-    json!({ "command": "load", "items": items, "properties": properties })
+#[derive(Serialize)]
+#[serde(tag = "command", rename_all = "lowercase")]
+enum Command<'a> {
+    Instance,
+    Load {
+        items: Vec<String>,
+        properties: HashMap<&'a str, &'a str>,
+    },
+    Unload {
+        item: &'a str,
+    },
+    List,
 }
 
-/// @agent gemini-4-neon
-pub(crate) fn unload_request(id: &str) -> Value {
-    json!({ "command": "unload", "item": id })
-}
+impl<'a> Request<'a> {
+    pub(crate) fn instance() -> Self {
+        Self::new(Command::Instance)
+    }
 
-/// @agent gemini-4-neon
-pub(crate) fn list_request() -> Value {
-    json!({ "command": "list" })
+    pub(crate) fn load(items: Vec<String>, properties: HashMap<&'a str, &'a str>) -> Self {
+        Self::new(Command::Load { items, properties })
+    }
+
+    pub(crate) fn unload(item: &'a str) -> Self {
+        Self::new(Command::Unload { item })
+    }
+
+    pub(crate) fn list() -> Self {
+        Self::new(Command::List)
+    }
+
+    fn new(command: Command<'a>) -> Self {
+        Self {
+            command,
+            progress: None,
+        }
+    }
+
+    pub(crate) fn to_json(&self) -> io::Result<String> {
+        to_string(self).map_err(io::Error::other)
+    }
 }
 
 /// Formats the three-line native agent request envelope: answer file, modloader.jar, then the JSON request.

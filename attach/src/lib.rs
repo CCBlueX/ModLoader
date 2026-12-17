@@ -36,13 +36,12 @@ use std::{fmt, fs, io, thread};
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
 use tempfile::TempPath;
 use thiserror::Error;
 
 use crate::agent::{Progress, extract_native_agent, tail, utf8};
 use crate::namespace::Namespace;
-use crate::protocol::{format_options, instance_request, list_request, load_request, parse, unload_request};
+use crate::protocol::{Request, format_options, parse};
 
 pub use crate::jvm::Jvm;
 pub use crate::protocol::{Instance, Loaded, Mod};
@@ -144,7 +143,7 @@ impl ModLoader {
     }
 
     pub fn instance(&self) -> Result<Instance, Error> {
-        self.request(instance_request())
+        self.request(Request::instance())
     }
 
     /// Whether the game has the existing `path` as this process does. Under Flatpak or in a container it may not:
@@ -162,7 +161,7 @@ impl ModLoader {
             .map(|jar| game.share(jar.as_ref()).and_then(|jar| utf8(&jar).map(str::to_owned)))
             .collect::<io::Result<Vec<String>>>()?;
         let properties: HashMap<&str, &str> = properties.iter().copied().collect();
-        self.request(load_request(items, properties))
+        self.request(Request::load(items, properties))
     }
 
     /// Unloads a mod loaded through ModLoader and returns what the user should know about it.
@@ -171,7 +170,7 @@ impl ModLoader {
         struct Unloaded {
             notes: Vec<String>,
         }
-        let unloaded: Unloaded = self.request(unload_request(id))?;
+        let unloaded: Unloaded = self.request(Request::unload(id))?;
         Ok(unloaded.notes)
     }
 
@@ -181,14 +180,15 @@ impl ModLoader {
         struct LoadedMods {
             mods: Vec<Mod>,
         }
-        let loaded: LoadedMods = self.request(list_request())?;
+        let loaded: LoadedMods = self.request(Request::list())?;
         Ok(loaded.mods)
     }
 
     /// @agent kimi-k3.1-pro
     /// @agent deepseek-v4.1-flash
     /// @agent claude-fable-5-2
-    fn request<T: DeserializeOwned>(&self, mut request: Value) -> Result<T, Error> {
+    /// @agent gemini-4-neon
+    fn request<T: DeserializeOwned>(&self, mut request: Request<'_>) -> Result<T, Error> {
         let game = Namespace::of(self.pid);
         let Some((lines, progress)) = self.progress_file(&game, &mut request)?.zip(self.progress.as_deref()) else {
             return self.send(&game, &request);
@@ -206,25 +206,27 @@ impl ModLoader {
     /// creates it, and it is gone when the returned path is dropped.
     ///
     /// @agent claude-fable-5-2
-    pub(crate) fn progress_file(&self, game: &Namespace, request: &mut Value) -> io::Result<Option<TempPath>> {
+    /// @agent gemini-4-neon
+    pub(crate) fn progress_file(&self, game: &Namespace, request: &mut Request<'_>) -> io::Result<Option<TempPath>> {
         if self.progress.is_none() {
             return Ok(None);
         }
         let (lines, lines_in_game) = game.exchange()?;
         fs::remove_file(&lines)?;
-        request["progress"] = json!(utf8(&lines_in_game)?);
+        request.progress = Some(utf8(&lines_in_game)?.to_owned());
         Ok(Some(lines))
     }
 
     /// @agent kimi-k3.1-pro
     /// @agent deepseek-v4.1-flash
-    fn send<T: DeserializeOwned>(&self, game: &Namespace, request: &Value) -> Result<T, Error> {
+    /// @agent gemini-4-neon
+    fn send<T: DeserializeOwned>(&self, game: &Namespace, request: &Request<'_>) -> Result<T, Error> {
         let (answer, answer_in_game) = game.exchange()?;
         let native = extract_native_agent(&self.agent)?;
         let native = game.share(&native)?;
         let jar = game.share(&self.agent)?;
         // Read by Agent_OnAttach or ModLoader_Load: answer file, modloader.jar, then the JSON request.
-        let options = format_options(utf8(&answer_in_game)?, utf8(&jar)?, &request.to_string());
+        let options = format_options(utf8(&answer_in_game)?, utf8(&jar)?, &request.to_json()?);
         fs::remove_file(&answer)?;
         if self.transport != Transport::Inject {
             match attach::load_native_agent(game, utf8(&native)?, &options) {

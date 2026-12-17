@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::env::consts::{ARCH, DLL_PREFIX, DLL_SUFFIX, OS};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::sync::{Arc, Mutex, mpsc};
 use std::{process, thread};
 
-use serde_json::json;
+use serde_json::{Value, from_str, json};
 use tempfile::NamedTempFile;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
@@ -12,6 +13,7 @@ use zip::write::SimpleFileOptions;
 use crate::ModLoader;
 use crate::agent::{extract_native_agent, tail};
 use crate::namespace::Namespace;
+use crate::protocol::Request;
 
 /// @agent claude-fable-5-2
 #[test]
@@ -43,20 +45,23 @@ fn tails_complete_lines_until_done() {
 }
 
 /// @agent claude-fable-5-2
+/// @agent gemini-4-neon
 #[test]
 fn names_a_progress_file_only_when_asked() {
     let game = Namespace::of(process::id());
-    let mut request = json!({ "command": "load" });
+    let mut request = Request::load(Vec::new(), HashMap::new());
     let silent = ModLoader::new(process::id(), "modloader.jar");
     assert!(silent.progress_file(&game, &mut request).unwrap().is_none());
-    assert_eq!(json!({ "command": "load" }), request);
+    let encoded: Value = from_str(&request.to_json().unwrap()).unwrap();
+    assert!(encoded.get("progress").is_none());
 
     let lines = silent
         .with_progress(|_| {})
         .progress_file(&game, &mut request)
         .unwrap()
         .unwrap();
-    assert_eq!(json!(lines.to_str().unwrap()), request["progress"]);
+    let encoded: Value = from_str(&request.to_json().unwrap()).unwrap();
+    assert_eq!(json!(lines.to_str().unwrap()), encoded["progress"]);
     assert!(!lines.exists());
 }
 

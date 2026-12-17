@@ -3,10 +3,8 @@ use std::path::Path;
 
 use serde_json::{Value, from_str, json, to_string};
 
-use crate::protocol::{
-    Instance, Loaded, Mod, format_options, instance_request, list_request, load_request, parse, unload_request,
-};
 use crate::Error;
+use crate::protocol::{Instance, Loaded, Mod, Request, format_options, parse};
 
 /// @agent claude-fable-5-2
 /// @agent gemini-4-neon
@@ -47,33 +45,35 @@ fn reads_the_instance() {
 /// @agent gemini-4-neon
 #[test]
 fn pins_wire_request_payloads_and_native_envelope() {
-    let instance = instance_request();
-    assert_eq!(json!({ "command": "instance" }), instance);
-
-    let list = list_request();
-    assert_eq!(json!({ "command": "list" }), list);
-
-    let unload = unload_request("example");
-    assert_eq!(json!({ "command": "unload", "item": "example" }), unload);
+    assert_eq!(
+        json!({ "command": "instance" }),
+        from_str::<Value>(&Request::instance().to_json().unwrap()).unwrap()
+    );
+    assert_eq!(
+        json!({ "command": "list" }),
+        from_str::<Value>(&Request::list().to_json().unwrap()).unwrap()
+    );
+    assert_eq!(
+        json!({ "command": "unload", "item": "example" }),
+        from_str::<Value>(&Request::unload("example").to_json().unwrap()).unwrap()
+    );
 
     let mut props = HashMap::new();
     props.insert("modloader.directory", "/data/modloader");
-    let load = load_request(vec!["/mods/a.jar".to_string(), "/mods/b.jar".to_string()], props);
-    assert_eq!(
-        json!({
-            "command": "load",
-            "items": ["/mods/a.jar", "/mods/b.jar"],
-            "properties": { "modloader.directory": "/data/modloader" }
-        }),
-        load
-    );
+    let load = Request::load(vec!["/mods/a.jar".to_string(), "/mods/b.jar".to_string()], props);
+    let expected_load = json!({
+        "command": "load",
+        "items": ["/mods/a.jar", "/mods/b.jar"],
+        "properties": { "modloader.directory": "/data/modloader" }
+    });
+    let raw_load = load.to_json().unwrap();
+    assert_eq!(expected_load, from_str::<Value>(&raw_load).unwrap());
 
-    let raw_load = to_string(&load).unwrap();
     let envelope = format_options("/tmp/answer.txt", "/opt/modloader.jar", &raw_load);
     let mut lines = envelope.splitn(3, '\n');
     assert_eq!(Some("/tmp/answer.txt"), lines.next());
     assert_eq!(Some("/opt/modloader.jar"), lines.next());
-    assert_eq!(load, from_str::<Value>(lines.next().unwrap()).unwrap());
+    assert_eq!(expected_load, from_str::<Value>(lines.next().unwrap()).unwrap());
 
     let round_trip_instance = Instance {
         version: "26.3".to_string(),

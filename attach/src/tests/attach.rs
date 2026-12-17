@@ -7,6 +7,7 @@ use std::path::PathBuf;
 #[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
 
+use rstest::rstest;
 #[cfg(target_os = "linux")]
 use tempfile::Builder;
 
@@ -26,22 +27,17 @@ fn sizes_the_request() {
 }
 
 /// @agent claude-fable-5-2
-#[test]
-fn reads_the_agent_return_code() {
-    assert!(result("0\nreturn code: 0\n").is_ok());
-    assert!(
-        result("0\nreturn code: 102\n")
-            .unwrap_err()
-            .to_string()
-            .contains("failed to start")
-    );
-    assert!(
-        result("101\nunknown version")
-            .unwrap_err()
-            .to_string()
-            .contains("older than 24")
-    );
-    assert!(result("").is_err());
+/// @agent gemini-4-neon
+#[rstest]
+#[case("0\nreturn code: 0\n", None)]
+#[case("0\nreturn code: 102\n", Some("failed to start"))]
+#[case("101\nunknown version", Some("older than 24"))]
+#[case("", Some("without an answer"))]
+fn reads_the_agent_return_code(#[case] reply: &str, #[case] expected_error: Option<&str>) {
+    match expected_error {
+        None => assert!(result(reply).is_ok()),
+        Some(needle) => assert!(result(reply).unwrap_err().to_string().contains(needle)),
+    }
 }
 
 /// @agent deepseek-v4.1-flash

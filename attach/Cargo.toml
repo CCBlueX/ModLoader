@@ -49,3 +49,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Pipes",
     "Win32_System_Threading",
 ] }
+
+[dev-dependencies]
+rstest = { version = "0.29.1", default-features = false }
