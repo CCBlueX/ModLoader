@@ -1,0 +1,13 @@
+{
+  "date": "2026-12-17",
+  "change": "refactor: split attach, native, Outliner and MixinHost by concern and extract shared seams",
+  "tool": "antigravity",
+  "models": [
+    {
+      "model": "gemini-4-neon",
+      "provider": "google",
+      "tokens": { "input": 1135381, "cachedInput": 25659495, "cacheWrite": 0, "output": 202150 },
+      "usd": 10.29
+    }
+  ]
+}

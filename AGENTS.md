@@ -7,14 +7,14 @@ names (`:loader`, `:fabric`); `settings.gradle.kts` maps them to their folders.
 
 | Module | Runs in | Holds |
 |---|---|---|
-| `attach/` | a launcher's process, or its own as the command line tool (crate `modloader`; the program needs feature `cli`) | `ModLoader` (the typed requests), extracting the native agent from `modloader.jar`, finding games (`Jvm`), native library loading (`inject.rs`, `inject/linux.rs`, `inject/windows.rs`, `inject/macos.rs`), a game's Linux namespaces (`namespace.rs`); `main.rs` is the tool |
-| `game/native/` | the game's process, loaded as a native library (`ModLoader_Load`) | `modloader-agent` (Rust `cdylib`), the native JVMTI agent bundled in `modloader.jar` under `lib/native/<os>-<arch>/`: unpacks `lib/`, registers `Jvm`'s native methods, tracks JNI global refs (`refs.rs`), pins un-unmappable shared libraries (`os.rs`) |
+| `attach/` | a launcher's process, or its own as the command line tool (crate `modloader`; the program needs feature `cli`) | `ModLoader` (`lib.rs`), wire protocol (`protocol.rs`), extracting the native agent and tailing progress (`agent.rs`), finding games (`jvm.rs`), HotSpot attach (`attach/mod.rs`), native library loading (`inject/mod.rs`, `inject/linux.rs`, `inject/windows.rs`, `inject/macos.rs`), shared platform helpers (`elf.rs`, `win.rs`), a game's Linux namespaces (`namespace.rs`); `main.rs` is the tool |
+| `game/native/` | the game's process, loaded as a native library (`ModLoader_Load`) | `modloader-agent` (Rust `cdylib`), the native JVMTI agent bundled in `modloader.jar` under `lib/native/<os>-<arch>/`: entry points (`lib.rs`), typed errors (`error.rs`), JNI/JVMTI bindings (`abi.rs`, `jni.rs`, `jvmti.rs`), unpacking `lib/` and starting `ModLoader` (`loader.rs`), registering `Jvm`'s native methods (`natives.rs`), tracking JNI global refs (`refs.rs`), pinning un-unmappable shared libraries (`os.rs`) |
 | `game/agent/` | packaging and test harness | builds `modloader.jar` (all jars under `lib/` plus `lib/native/<os>-<arch>/`) and the dist folder; holds the integration tests of the whole |
 | `game/bridge/` | the game's bootstrap class path | `Bridge.link`, the bootstrap method of every call the compiler writes into a class |
 | `game/loader/` | a class loader below the game's | `ModLoader` (the commands), `Jvm` (native JVMTI bridge), `Natives` (native library and JVM-wide reference cleanup), `Mod`, `ModClassLoader`, `Instance` (what the instance says about itself), the `Framework` and `ModFile` contract; in `mixin`: `MixinManager` (redefines and reverts), `Linker` (links the Bridge calls), the `MixinCompiler` contract |
 | `api/` | same | what mods compile against |
 | `game/framework/<name>/` | same | one `Framework` and `ModFile` per mod framework, found through `META-INF/services` |
-| `game/mixin/` | a `CompilerClassLoader`, new for every compilation, with the bundled Mixin, MixinExtras and ASM | `Compiler`: `MixinSession` runs Mixin, `Outliner` splits a mixed class into redefinition and companion, `Rewriter` hands instructions to `Linker` |
+| `game/mixin/` | a `CompilerClassLoader`, new for every compilation, with the bundled Mixin, MixinExtras and ASM | `Compiler`: `MixinSession` / `MixinHost` (`RelaxedMixins`) run Mixin, `Outliner` (`Constructors`, `Initializers`) splits a mixed class into redefinition and companion, `Rewriter` hands instructions to `Linker` |
 | `example/` | a mod class loader | a mod with an entrypoint for every framework and a mixin; the tests load it |
 
 A new framework is a module under `game/framework/`, its name in `settings.gradle.kts` and its `runtime(...)` line in
@@ -61,7 +61,7 @@ quilt or forge, another session's game test included.
   has them. `game/native/` has no Gson; when the loader cannot start, it answers plain text, which the crate reports
   as `Error::Refused`.
 - The loader's request and answers are JSON: the records at the top of the Java `ModLoader` and the serde types in
-  `attach/src/lib.rs` change together. A launcher pairs its crate with the newest agent on Maven of the same
+  `attach/src/protocol.rs` change together. A launcher pairs its crate with the newest agent on Maven of the same
   major.minor, so within one a request keeps its fields and their meaning and an answer only gains fields; anything
   else is a new minor in both places. The one field a request may lack is `progress`, the file as the game sees it
   that `Progress.report` appends a line per step to (`ModLoader::with_progress` names it and `tail` reads it): an
@@ -123,8 +123,8 @@ quilt or forge, another session's game test included.
   `ClientPlayNetworking.getSendable`, fails there with a `ClassCastException`.
 - A mod whose framework is not strict (`Framework.isStrict`: it did not start the game, or Fabric without Knot,
   which hands out no pre-mixin classes) is relaxed: a failing entrypoint
-  (`Mod.startInFramework`), an injector without target (`MixinHost.relax`, `MixinSession.leftOut`) or that does not
-  fit it (`MixinHost.drop`, then Mixin runs over the class again), a method change `Outliner` refuses and a failing
+  (`Mod.startInFramework`), an injector without target (`RelaxedMixins.relax`, `MixinSession.leftOut`) or that does not
+  fit it (`RelaxedMixins.drop`, then Mixin runs over the class again), a method change `Outliner` refuses and a failing
   appended static initializer (`MixinManager.apply`) of a class it mixes into become `left out:` notes. An accessor
   whose method the target has already is dropped, and `Linker` sends calls of it to the target's method. An injector
   that names a method or call the game's framework replaced (`Framework.replacements`: NeoForge's and Forge's HUD
@@ -132,19 +132,19 @@ quilt or forge, another session's game test included.
   calls the original. A framework lists only what it replaced in the running game: Forge keeps
   `Hud.extractHotbarAndDecorations` but draws its parts as layers (`ForgeLayeredDraw`), so the HUD of a Fabric mod
   hooked there never showed. An injector that names a method by name alone, which the framework overloaded, gets
-  the overloads its `@Inject` handler's parameters and its points' targets fit (`MixinHost.pin`): Mixin takes the
+  the overloads its `@Inject` handler's parameters and its points' targets fit (`RelaxedMixins.pin`): Mixin takes the
   first by that name, on Forge often the framework's (`EntityFluidInteraction.applyCurrentTo`,
   `Player.getDestroySpeed`, `ModelBlockRenderer.tesselateBlock`). Everything else stays strict.
 - Without Knot, a mod's mixins run over the class as loaded, the game's mixins in it; Mixin's metadata of such a
   target comes from the same bytes (`MixinHost.loadedTargets`), or MixinExtras misses the methods the game's mixins
   added. An injector into a method a game's `@WrapMethod` emptied also targets `name$mixinextras$wrapped$N`
-  (`MixinHost.follow`). An injector at a call a game's `@WrapOperation` or `@Redirect` replaced gets the outermost
+  (`RelaxedMixins.follow`). An injector at a call a game's `@WrapOperation` or `@Redirect` replaced gets the outermost
   handler call (`ReplacedCall`: the bridge's call for a wrap, the class file's calls the loaded method lacks for a
   redirect), through the point `MODLOADER:CALL` (Mixin refuses the names it gives merged handlers in its own points),
   with ordinals counted as in the class file. Before applying, `ReplacedCall.Nodes` gives Mixin an injection node
   whose original target is the call and current target the handler call, so MixinExtras chains a mod's wrap around
   the game's as in one run. A `@Redirect` or `@ModifyArgs` there stays left out. Value injectors also go into a game's
-  cancelling `@Inject` handler that makes their calls itself (`MixinHost.followCancelling`), as such a handler does
+  cancelling `@Inject` handler that makes their calls itself (`RelaxedMixins.followCancelling`), as such a handler does
   the method's work and skips the rest.
 - A Fabric layer's loader can subclass `FabricLoaderImpl` with its own `modMap`, `mods` and a cached
   `modContainerMap`: `ModContainers` uses the subclass's fields and builds that map again.
