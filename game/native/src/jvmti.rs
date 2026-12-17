@@ -1,6 +1,6 @@
 //! Minimal JNI and JVMTI C ABI bindings matching OpenJDK 25's jni.h and jvmti.h.
 
-#![allow(non_camel_case_types, non_snake_case, dead_code)]
+#![allow(non_camel_case_types, non_snake_case)]
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::mem::transmute;
@@ -29,14 +29,11 @@ pub type jstring = jobject;
 pub type jarray = jobject;
 pub type jobjectArray = jarray;
 pub type jbyteArray = jarray;
-pub type jweak = jobject;
 pub type jthread = jobject;
 pub type jmethodID = *mut c_void;
-pub type jfieldID = *mut c_void;
 pub type jvmtiError = jint;
 pub type jvmtiEvent = jint;
 pub type jvmtiEventMode = jint;
-pub type jvmtiHeapReferenceKind = jint;
 
 pub const JNI_FALSE: jboolean = 0;
 pub const JNI_TRUE: jboolean = 1;
@@ -45,7 +42,6 @@ pub const JNI_ERR: jint = -1;
 pub const JNI_EDETACHED: jint = -2;
 pub const JNI_VERSION_21: jint = 0x0015_0000;
 
-pub const JVMTI_VERSION_9: jint = 0x3009_0000;
 pub const JVMTI_VERSION_11: jint = 0x300B_0000;
 pub const JVMTI_VERSION_21: jint = 0x3015_0000;
 
@@ -55,21 +51,6 @@ pub const JVMTI_ERROR_UNMODIFIABLE_CLASS: jvmtiError = 79;
 pub const JVMTI_ENABLE: jvmtiEventMode = 1;
 pub const JVMTI_DISABLE: jvmtiEventMode = 0;
 pub const JVMTI_EVENT_CLASS_FILE_LOAD_HOOK: jvmtiEvent = 54;
-
-pub const JVMTI_VISIT_OBJECTS: jint = 0x100;
-pub const JVMTI_VISIT_ABORT: jint = 0x8000;
-
-pub const JVMTI_HEAP_REFERENCE_CLASS: jvmtiHeapReferenceKind = 1;
-pub const JVMTI_HEAP_REFERENCE_FIELD: jvmtiHeapReferenceKind = 2;
-pub const JVMTI_HEAP_REFERENCE_ARRAY_ELEMENT: jvmtiHeapReferenceKind = 3;
-pub const JVMTI_HEAP_REFERENCE_CLASS_LOADER: jvmtiHeapReferenceKind = 4;
-pub const JVMTI_HEAP_REFERENCE_STATIC_FIELD: jvmtiHeapReferenceKind = 8;
-pub const JVMTI_HEAP_REFERENCE_JNI_GLOBAL: jvmtiHeapReferenceKind = 21;
-pub const JVMTI_HEAP_REFERENCE_SYSTEM_CLASS: jvmtiHeapReferenceKind = 22;
-pub const JVMTI_HEAP_REFERENCE_MONITOR: jvmtiHeapReferenceKind = 23;
-pub const JVMTI_HEAP_REFERENCE_STACK_LOCAL: jvmtiHeapReferenceKind = 24;
-pub const JVMTI_HEAP_REFERENCE_JNI_LOCAL: jvmtiHeapReferenceKind = 25;
-pub const JVMTI_HEAP_REFERENCE_THREAD: jvmtiHeapReferenceKind = 26;
 
 /// @agent gemini-4-neon
 #[repr(C)]
@@ -180,19 +161,6 @@ pub struct JvmtiClassDefinition {
     pub class_bytes: *const u8,
 }
 
-pub type ClassFileLoadHookFn = unsafe extern "system" fn(
-    jvmti_env: *mut JvmtiEnv,
-    jni_env: *mut JNIEnv,
-    class_being_redefined: jclass,
-    loader: jobject,
-    name: *const c_char,
-    protection_domain: jobject,
-    class_data_len: jint,
-    class_data: *const u8,
-    new_class_data_len: *mut jint,
-    new_class_data: *mut *mut u8,
-);
-
 /// 39-slot jvmtiEventCallbacks table; slot 4 is ClassFileLoadHook.
 ///
 /// @agent gemini-4-neon
@@ -209,39 +177,10 @@ impl Default for JvmtiEventCallbacks {
     }
 }
 
-pub type HeapReferenceCallbackFn = unsafe extern "system" fn(
-    reference_kind: jvmtiHeapReferenceKind,
-    reference_info: *const c_void,
-    class_tag: jlong,
-    referrer_class_tag: jlong,
-    size: jlong,
-    tag_ptr: *mut jlong,
-    referrer_tag_ptr: *mut jlong,
-    length: jint,
-    user_data: *mut c_void,
-) -> jint;
-
-/// 16-slot jvmtiHeapCallbacks table; slot 1 is heap_reference_callback.
-///
-/// @agent gemini-4-neon
-#[repr(C)]
-pub struct JvmtiHeapCallbacks {
-    pub slots: [*mut c_void; 16],
-}
-
-impl Default for JvmtiHeapCallbacks {
-    fn default() -> Self {
-        Self {
-            slots: [null_mut(); 16],
-        }
-    }
-}
-
 pub const JNI_SLOT_DEFINE_CLASS: usize = 5;
 pub const JNI_SLOT_FIND_CLASS: usize = 6;
 pub const JNI_SLOT_THROW_NEW: usize = 14;
 pub const JNI_SLOT_EXCEPTION_OCCURRED: usize = 15;
-pub const JNI_SLOT_EXCEPTION_DESCRIBE: usize = 16;
 pub const JNI_SLOT_EXCEPTION_CLEAR: usize = 17;
 pub const JNI_SLOT_PUSH_LOCAL_FRAME: usize = 19;
 pub const JNI_SLOT_POP_LOCAL_FRAME: usize = 20;
@@ -268,12 +207,9 @@ pub const JNI_SLOT_GET_BYTE_ARRAY_REGION: usize = 200;
 pub const JNI_SLOT_SET_BYTE_ARRAY_REGION: usize = 208;
 pub const JNI_SLOT_REGISTER_NATIVES: usize = 215;
 pub const JNI_SLOT_UNREGISTER_NATIVES: usize = 216;
-pub const JNI_SLOT_NEW_WEAK_GLOBAL_REF: usize = 226;
-pub const JNI_SLOT_DELETE_WEAK_GLOBAL_REF: usize = 227;
 pub const JNI_SLOT_EXCEPTION_CHECK: usize = 228;
 
 pub const JVMTI_SLOT_SET_EVENT_NOTIFICATION_MODE: usize = 1;
-pub const JVMTI_SLOT_GET_CURRENT_THREAD: usize = 17;
 pub const JVMTI_SLOT_IS_MODIFIABLE_CLASS: usize = 44;
 pub const JVMTI_SLOT_DEALLOCATE: usize = 46;
 pub const JVMTI_SLOT_GET_CLASS_SIGNATURE: usize = 47;
@@ -286,8 +222,6 @@ pub const JVMTI_SLOT_ADD_MODULE_OPENS: usize = 95;
 pub const JVMTI_SLOT_GET_TAG: usize = 105;
 pub const JVMTI_SLOT_SET_TAG: usize = 106;
 pub const JVMTI_SLOT_FORCE_GARBAGE_COLLECTION: usize = 107;
-pub const JVMTI_SLOT_GET_OBJECTS_WITH_TAGS: usize = 113;
-pub const JVMTI_SLOT_FOLLOW_REFERENCES: usize = 114;
 pub const JVMTI_SLOT_SET_JNI_FUNCTION_TABLE: usize = 119;
 pub const JVMTI_SLOT_GET_JNI_FUNCTION_TABLE: usize = 120;
 pub const JVMTI_SLOT_SET_EVENT_CALLBACKS: usize = 121;
@@ -368,17 +302,6 @@ impl Env {
         }
     }
 
-    pub unsafe fn exception_describe(self) {
-        unsafe {
-            let f = jni_fn!(
-                self.0,
-                JNI_SLOT_EXCEPTION_DESCRIBE,
-                unsafe extern "system" fn(*mut JNIEnv)
-            );
-            f(self.0)
-        }
-    }
-
     pub unsafe fn exception_clear(self) {
         unsafe {
             let f = jni_fn!(
@@ -442,28 +365,6 @@ impl Env {
                 unsafe extern "system" fn(*mut JNIEnv, jobject)
             );
             f(self.0, gref)
-        }
-    }
-
-    pub unsafe fn new_weak_global_ref(self, obj: jobject) -> jweak {
-        unsafe {
-            let f = jni_fn!(
-                self.0,
-                JNI_SLOT_NEW_WEAK_GLOBAL_REF,
-                unsafe extern "system" fn(*mut JNIEnv, jobject) -> jweak
-            );
-            f(self.0, obj)
-        }
-    }
-
-    pub unsafe fn delete_weak_global_ref(self, wref: jweak) {
-        unsafe {
-            let f = jni_fn!(
-                self.0,
-                JNI_SLOT_DELETE_WEAK_GLOBAL_REF,
-                unsafe extern "system" fn(*mut JNIEnv, jweak)
-            );
-            f(self.0, wref)
         }
     }
 
@@ -821,19 +722,6 @@ impl Jvmti {
         }
     }
 
-    pub unsafe fn get_current_thread(self) -> Result<jthread, jvmtiError> {
-        let mut thread = null_mut();
-        let err = unsafe {
-            let f = jvmti_fn!(
-                self.0,
-                JVMTI_SLOT_GET_CURRENT_THREAD,
-                unsafe extern "system" fn(*mut JvmtiEnv, *mut jthread) -> jvmtiError
-            );
-            f(self.0, &mut thread)
-        };
-        if err == JVMTI_ERROR_NONE { Ok(thread) } else { Err(err) }
-    }
-
     pub unsafe fn deallocate(self, mem: *mut u8) {
         if mem.is_null() {
             return;
@@ -1081,74 +969,6 @@ impl Jvmti {
             );
             f(self.0, object, tag)
         }
-    }
-
-    pub unsafe fn follow_references(
-        self,
-        callbacks: &JvmtiHeapCallbacks,
-        user_data: *mut c_void,
-    ) -> jvmtiError {
-        unsafe {
-            let f = jvmti_fn!(
-                self.0,
-                JVMTI_SLOT_FOLLOW_REFERENCES,
-                unsafe extern "system" fn(
-                    *mut JvmtiEnv,
-                    jint,
-                    jclass,
-                    jobject,
-                    *const JvmtiHeapCallbacks,
-                    *const c_void,
-                ) -> jvmtiError
-            );
-            f(self.0, 0, null_mut(), null_mut(), callbacks, user_data)
-        }
-    }
-
-    pub unsafe fn get_objects_with_tags(self, tags: &[jlong]) -> Result<Vec<(jobject, jlong)>, jvmtiError> {
-        let mut count: jint = 0;
-        let mut objects: *mut jobject = null_mut();
-        let mut found_tags: *mut jlong = null_mut();
-        let err = unsafe {
-            let f = jvmti_fn!(
-                self.0,
-                JVMTI_SLOT_GET_OBJECTS_WITH_TAGS,
-                unsafe extern "system" fn(
-                    *mut JvmtiEnv,
-                    jint,
-                    *const jlong,
-                    *mut jint,
-                    *mut *mut jobject,
-                    *mut *mut jlong,
-                ) -> jvmtiError
-            );
-            f(
-                self.0,
-                tags.len() as jint,
-                tags.as_ptr(),
-                &mut count,
-                &mut objects,
-                &mut found_tags,
-            )
-        };
-        if err != JVMTI_ERROR_NONE {
-            return Err(err);
-        }
-        let mut result = Vec::with_capacity(count.max(0) as usize);
-        if count > 0 && !objects.is_null() && !found_tags.is_null() {
-            unsafe {
-                let objs = from_raw_parts(objects, count as usize);
-                let ts = from_raw_parts(found_tags, count as usize);
-                for (&obj, &tag) in objs.iter().zip(ts.iter()) {
-                    result.push((obj, tag));
-                }
-            }
-        }
-        unsafe {
-            self.deallocate(objects.cast());
-            self.deallocate(found_tags.cast());
-        }
-        Ok(result)
     }
 
     pub unsafe fn get_env(vm: *mut JavaVM, version: jint) -> Result<Self, jint> {

@@ -25,14 +25,9 @@ use libc::free;
 
 use crate::jvmti::{
     Env, JNI_ERR, JNI_FALSE, JNI_OK, JNI_TRUE, JNIEnv, JNINativeMethod, JVMTI_DISABLE, JVMTI_ENABLE, JVMTI_ERROR_NONE,
-    JVMTI_ERROR_UNMODIFIABLE_CLASS, JVMTI_EVENT_CLASS_FILE_LOAD_HOOK, JVMTI_HEAP_REFERENCE_ARRAY_ELEMENT,
-    JVMTI_HEAP_REFERENCE_CLASS, JVMTI_HEAP_REFERENCE_CLASS_LOADER, JVMTI_HEAP_REFERENCE_FIELD,
-    JVMTI_HEAP_REFERENCE_JNI_GLOBAL, JVMTI_HEAP_REFERENCE_JNI_LOCAL, JVMTI_HEAP_REFERENCE_MONITOR,
-    JVMTI_HEAP_REFERENCE_STACK_LOCAL, JVMTI_HEAP_REFERENCE_STATIC_FIELD, JVMTI_HEAP_REFERENCE_SYSTEM_CLASS,
-    JVMTI_HEAP_REFERENCE_THREAD, JVMTI_VERSION_11, JVMTI_VERSION_21, JVMTI_VISIT_ABORT, JVMTI_VISIT_OBJECTS, JValue,
-    JavaVM, Jvmti, JvmtiCapabilities, JvmtiClassDefinition, JvmtiEnv, JvmtiEventCallbacks, JvmtiHeapCallbacks,
-    created_vm, jboolean, jbyteArray, jclass, jint, jlong, jobject, jobjectArray, jsize, jstring,
-    jvmtiHeapReferenceKind,
+    JVMTI_ERROR_UNMODIFIABLE_CLASS, JVMTI_EVENT_CLASS_FILE_LOAD_HOOK, JVMTI_VERSION_11, JVMTI_VERSION_21, JValue,
+    JavaVM, Jvmti, JvmtiCapabilities, JvmtiClassDefinition, JvmtiEnv, JvmtiEventCallbacks, created_vm, jboolean,
+    jbyteArray, jclass, jint, jobject, jobjectArray, jsize, jstring,
 };
 
 /// Persistent Java ModLoader handle kept across attach calls until modloader.jar changes.
@@ -58,16 +53,6 @@ impl AgentState {
 struct Capture {
     target: usize,
     bytes: Option<Vec<u8>>,
-}
-
-/// Collector passed through JVMTI FollowReferences user_data to find direct retainers of a ClassLoader.
-///
-/// @agent gemini-4-neon
-struct RetainerCollector {
-    limit: usize,
-    next_tag: jlong,
-    root_kinds: Vec<jvmtiHeapReferenceKind>,
-    referrer_tags: Vec<(jvmtiHeapReferenceKind, jlong)>,
 }
 
 static RUNTIME: OnceLock<Jvmti> = OnceLock::new();
@@ -783,19 +768,9 @@ unsafe fn register_jvm_natives(env: Env, jvm_cls: jclass) -> Result<(), String> 
             fnPtr: jvm_pin_native_library as *mut c_void,
         },
         JNINativeMethod {
-            name: c"isNativeLibraryLoaded".as_ptr(),
-            signature: c"(Ljava/lang/String;)Z".as_ptr(),
-            fnPtr: jvm_is_native_library_loaded as *mut c_void,
-        },
-        JNINativeMethod {
             name: c"forceGc".as_ptr(),
             signature: c"()V".as_ptr(),
             fnPtr: jvm_force_gc as *mut c_void,
-        },
-        JNINativeMethod {
-            name: c"retainers".as_ptr(),
-            signature: c"(Ljava/lang/ClassLoader;I)[Ljava/lang/String;".as_ptr(),
-            fnPtr: jvm_retainers as *mut c_void,
         },
     ];
     if unsafe { env.register_natives(jvm_cls, &methods) } != JNI_OK {
@@ -1132,144 +1107,10 @@ unsafe extern "system" fn jvm_pin_native_library(raw_env: *mut JNIEnv, _cls: jcl
 }
 
 /// @agent gemini-4-neon
-unsafe extern "system" fn jvm_is_native_library_loaded(raw_env: *mut JNIEnv, _cls: jclass, path: jstring) -> jboolean {
-    let env = Env(raw_env);
-    match unsafe { env.get_string(path) } {
-        Some(text) if os::is_library_loaded(&text) => JNI_TRUE,
-        _ => JNI_FALSE,
-    }
-}
-
-/// @agent gemini-4-neon
 unsafe extern "system" fn jvm_force_gc(_raw_env: *mut JNIEnv, _cls: jclass) {
     if let Ok(jvmti) = runtime() {
         let _ = unsafe { jvmti.force_gc() };
     }
-}
-
-/// @agent gemini-4-neon
-unsafe extern "system" fn heap_reference_callback(
-    reference_kind: jvmtiHeapReferenceKind,
-    _reference_info: *const c_void,
-    _class_tag: jlong,
-    _referrer_class_tag: jlong,
-    _size: jlong,
-    tag_ptr: *mut jlong,
-    referrer_tag_ptr: *mut jlong,
-    _length: jint,
-    user_data: *mut c_void,
-) -> jint {
-    if tag_ptr.is_null() || user_data.is_null() {
-        return JVMTI_VISIT_OBJECTS;
-    }
-    let tag = unsafe { *tag_ptr };
-    if tag != 1 || reference_kind == JVMTI_HEAP_REFERENCE_CLASS_LOADER {
-        return JVMTI_VISIT_OBJECTS;
-    }
-    let collector = unsafe { &mut *user_data.cast::<RetainerCollector>() };
-    if collector.root_kinds.len() + collector.referrer_tags.len() >= collector.limit {
-        return JVMTI_VISIT_ABORT;
-    }
-    if referrer_tag_ptr.is_null() {
-        collector.root_kinds.push(reference_kind);
-    } else {
-        let existing = unsafe { *referrer_tag_ptr };
-        let rtag = if existing > 1 {
-            existing
-        } else {
-            let assigned = collector.next_tag;
-            collector.next_tag += 1;
-            unsafe { *referrer_tag_ptr = assigned };
-            assigned
-        };
-        collector.referrer_tags.push((reference_kind, rtag));
-    }
-    JVMTI_VISIT_OBJECTS
-}
-
-/// @agent gemini-4-neon
-fn ref_kind_name(kind: jvmtiHeapReferenceKind) -> &'static str {
-    match kind {
-        JVMTI_HEAP_REFERENCE_CLASS => "CLASS",
-        JVMTI_HEAP_REFERENCE_FIELD => "FIELD",
-        JVMTI_HEAP_REFERENCE_ARRAY_ELEMENT => "ARRAY_ELEMENT",
-        JVMTI_HEAP_REFERENCE_CLASS_LOADER => "CLASS_LOADER",
-        JVMTI_HEAP_REFERENCE_STATIC_FIELD => "STATIC_FIELD",
-        JVMTI_HEAP_REFERENCE_JNI_GLOBAL => "JNI_GLOBAL",
-        JVMTI_HEAP_REFERENCE_SYSTEM_CLASS => "SYSTEM_CLASS",
-        JVMTI_HEAP_REFERENCE_MONITOR => "MONITOR",
-        JVMTI_HEAP_REFERENCE_STACK_LOCAL => "STACK_LOCAL",
-        JVMTI_HEAP_REFERENCE_JNI_LOCAL => "JNI_LOCAL",
-        JVMTI_HEAP_REFERENCE_THREAD => "THREAD",
-        _ => "OTHER",
-    }
-}
-
-/// @agent gemini-4-neon
-unsafe extern "system" fn jvm_retainers(
-    raw_env: *mut JNIEnv,
-    _cls: jclass,
-    loader: jobject,
-    limit: jint,
-) -> jobjectArray {
-    let env = Env(raw_env);
-    let str_cls = unsafe { env.find_class(c"java/lang/String") };
-    let Ok(jvmti) = runtime() else {
-        return unsafe { env.new_object_array(0, str_cls, null_mut()) };
-    };
-    if loader.is_null() || limit <= 0 {
-        return unsafe { env.new_object_array(0, str_cls, null_mut()) };
-    }
-    if unsafe { env.push_local_frame(64) } != JNI_OK {
-        return null_mut();
-    }
-
-    let _ = unsafe { jvmti.set_tag(loader, 1) };
-    let mut collector = RetainerCollector {
-        limit: limit as usize,
-        next_tag: 2,
-        root_kinds: Vec::new(),
-        referrer_tags: Vec::new(),
-    };
-    let mut callbacks = JvmtiHeapCallbacks::default();
-    callbacks.slots[1] = heap_reference_callback as *mut c_void;
-    let _ = unsafe { jvmti.follow_references(&callbacks, (&mut collector as *mut RetainerCollector).cast()) };
-    let _ = unsafe { jvmti.set_tag(loader, 0) };
-
-    let mut descriptions: Vec<String> = collector
-        .root_kinds
-        .iter()
-        .map(|&kind| format!("ROOT:{}", ref_kind_name(kind)))
-        .collect();
-
-    if collector.next_tag > 2 {
-        let tags: Vec<jlong> = (2..collector.next_tag).collect();
-        if let Ok(tagged) = unsafe { jvmti.get_objects_with_tags(&tags) } {
-            for (obj, tag) in &tagged {
-                let _ = unsafe { jvmti.set_tag(*obj, 0) };
-                let obj_cls = unsafe { env.get_object_class(*obj) };
-                let sig = if !obj_cls.is_null() {
-                    unsafe { jvmti.get_class_signature(obj_cls) }.unwrap_or_else(|| "?".to_string())
-                } else {
-                    "?".to_string()
-                };
-                for &(kind, rtag) in &collector.referrer_tags {
-                    if rtag == *tag {
-                        descriptions.push(format!("{}:{}", ref_kind_name(kind), sig));
-                    }
-                }
-            }
-        }
-    }
-
-    let str_cls_local = unsafe { env.find_class(c"java/lang/String") };
-    let array = unsafe { env.new_object_array(descriptions.len() as jsize, str_cls_local, null_mut()) };
-    for (i, text) in descriptions.iter().enumerate() {
-        let s = unsafe { env.new_string_utf(text) };
-        unsafe { env.set_object_array_element(array, i as jsize, s) };
-        unsafe { env.delete_local_ref(s) };
-    }
-    unsafe { env.pop_local_frame(array) }
 }
 
 /// @agent gemini-4-neon

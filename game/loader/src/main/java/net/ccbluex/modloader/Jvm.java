@@ -36,9 +36,5 @@ public final class Jvm {
 
     public static native boolean pinNativeLibrary(String path);
 
-    public static native boolean isNativeLibraryLoaded(String path);
-
     public static native void forceGc();
-
-    public static native String[] retainers(ClassLoader loader, int limit);
 }
