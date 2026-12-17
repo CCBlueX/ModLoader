@@ -129,14 +129,22 @@ pub unsafe extern "C" fn ModLoader_LoadOwned(options: *mut c_char) -> jint {
     result
 }
 
+/// Splits the three-line native agent request envelope: answer file, modloader.jar, and JSON request.
+///
+/// @agent gemini-4-neon
+fn parse_options(raw: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = raw.splitn(3, '\n');
+    Some((parts.next()?, parts.next()?, parts.next()?))
+}
+
 /// @agent kimi-k3.1-pro
+/// @agent gemini-4-neon
 unsafe fn load_entry(options: *const c_char) -> jint {
     if options.is_null() {
         return JNI_ERR;
     }
     let raw = unsafe { CStr::from_ptr(options) }.to_string_lossy();
-    let mut parts = raw.splitn(3, '\n');
-    let (Some(answer_path), Some(_), Some(_)) = (parts.next(), parts.next(), parts.next()) else {
+    let Some((answer_path, _, _)) = parse_options(&raw) else {
         return JNI_ERR;
     };
 
@@ -172,8 +180,7 @@ unsafe fn request_entry(vm: *mut JavaVM, options: *const c_char) -> jint {
         return JNI_ERR;
     }
     let raw = unsafe { CStr::from_ptr(options) }.to_string_lossy();
-    let mut parts = raw.splitn(3, '\n');
-    let (Some(answer_path), Some(jar_path), Some(request)) = (parts.next(), parts.next(), parts.next()) else {
+    let Some((answer_path, jar_path, request)) = parse_options(&raw) else {
         return JNI_ERR;
     };
     let (env, attached) = match unsafe { Jvmti::get_jni_env(vm) } {
@@ -514,13 +521,21 @@ unsafe fn find_game_class_loader(env: Env, jvmti: Jvmti) -> Result<jobject, Stri
 ///
 /// @agent gemini-4-neon
 unsafe fn unpack_lib(env: Env, jar: &Path) -> Result<PathBuf, String> {
+    let seq = UNPACK_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let target = env::temp_dir().join(format!("modloader-{}-{seq}", process::id()));
+    unpack_lib_into(jar, &target, &mut |path| unsafe { register_delete_on_exit(env, path) })?;
+    Ok(target)
+}
+
+/// Extracts `lib/` (except `lib/native/`) from `jar` into `target`, notifying `on_created` in parent-first order.
+///
+/// @agent gemini-4-neon
+fn unpack_lib_into(jar: &Path, target: &Path, on_created: &mut impl FnMut(&Path)) -> Result<(), String> {
     let file = File::open(jar).map_err(|e| format!("cannot open {}: {e}", jar.display()))?;
     let mut archive = ZipArchive::new(file).map_err(|e| format!("cannot read zip {}: {e}", jar.display()))?;
 
-    let seq = UNPACK_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let target = env::temp_dir().join(format!("modloader-{}-{seq}", process::id()));
-    fs::create_dir_all(&target).map_err(|e| format!("cannot create {}: {e}", target.display()))?;
-    unsafe { register_delete_on_exit(env, &target) };
+    fs::create_dir_all(target).map_err(|e| format!("cannot create {}: {e}", target.display()))?;
+    on_created(target);
 
     let mut names: Vec<String> = Vec::new();
     for i in 0..archive.len() {
@@ -535,7 +550,7 @@ unsafe fn unpack_lib(env: Env, jar: &Path) -> Result<PathBuf, String> {
     names.sort();
 
     let mut created_dirs: HashSet<PathBuf> = HashSet::new();
-    created_dirs.insert(target.clone());
+    created_dirs.insert(target.to_path_buf());
 
     for name in names {
         let rel = &name["lib/".len()..];
@@ -548,30 +563,30 @@ unsafe fn unpack_lib(env: Env, jar: &Path) -> Result<PathBuf, String> {
         }
         let dest = target.join(rel_path);
         if name.ends_with('/') {
-            ensure_dir_tracked(env, &target, &dest, &mut created_dirs)?;
+            ensure_dir_tracked(target, &dest, &mut created_dirs, on_created)?;
         } else {
             if let Some(parent) = dest.parent() {
-                ensure_dir_tracked(env, &target, parent, &mut created_dirs)?;
+                ensure_dir_tracked(target, parent, &mut created_dirs, on_created)?;
             }
             let mut entry = archive
                 .by_name(&name)
                 .map_err(|e| format!("cannot read {name}: {e}"))?;
             let mut out = File::create(&dest).map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
             copy(&mut entry, &mut out).map_err(|e| format!("cannot unpack {name}: {e}"))?;
-            unsafe { register_delete_on_exit(env, &dest) };
+            on_created(&dest);
         }
     }
-    Ok(target)
+    Ok(())
 }
 
-/// Creates `dir` and registers each newly created directory with Java's File.deleteOnExit in parent-first order.
+/// Creates `dir` and notifies `on_created` for each newly created directory in parent-first order.
 ///
 /// @agent gemini-4-neon
 fn ensure_dir_tracked(
-    env: Env,
     root: &Path,
     dir: &Path,
     tracked: &mut HashSet<PathBuf>,
+    on_created: &mut impl FnMut(&Path),
 ) -> Result<(), String> {
     if tracked.contains(dir) {
         return Ok(());
@@ -588,7 +603,7 @@ fn ensure_dir_tracked(
     missing.reverse();
     for path in missing {
         fs::create_dir_all(&path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
-        unsafe { register_delete_on_exit(env, &path) };
+        on_created(&path);
         tracked.insert(path);
     }
     Ok(())
@@ -1255,4 +1270,140 @@ unsafe extern "system" fn jvm_retainers(
         unsafe { env.delete_local_ref(s) };
     }
     unsafe { env.pop_local_frame(array) }
+}
+
+/// @agent gemini-4-neon
+#[cfg(test)]
+mod tests {
+    use std::ffi::c_void;
+    use std::fs::{self, File};
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::{env, process};
+
+    use zip::ZipWriter;
+    use zip::write::SimpleFileOptions;
+
+    use super::{entry_bytes, first_jar, parse_options, sorted_jars, unpack_lib_into, write_answer};
+    use crate::jvmti::{
+        JNINativeInterface, JValue, JvmtiCapabilities, JvmtiEventCallbacks, JvmtiInterface,
+    };
+
+    static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(name: &str) -> Self {
+            let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = env::temp_dir().join(format!("modloader-native-test-{}-{}-{seq}", process::id(), name));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        let mut zip = ZipWriter::new(File::create(path).unwrap());
+        for (name, content) in entries {
+            zip.start_file(*name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(content).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn parses_three_line_options_envelope() {
+        assert_eq!(
+            Some(("/tmp/ans", "/opt/modloader.jar", r#"{"command":"instance"}"#)),
+            parse_options("/tmp/ans\n/opt/modloader.jar\n{\"command\":\"instance\"}")
+        );
+        assert_eq!(
+            Some(("/tmp/ans", "/opt/modloader.jar", "{\"a\":1}\nextra")),
+            parse_options("/tmp/ans\n/opt/modloader.jar\n{\"a\":1}\nextra")
+        );
+        assert_eq!(None, parse_options("/tmp/ans\n/opt/modloader.jar"));
+        assert_eq!(None, parse_options(""));
+    }
+
+    #[test]
+    fn writes_answer_atomically_without_leaving_temp_files() {
+        let dir = TestDir::new("answer");
+        let answer = dir.path().join("answer.json");
+        write_answer(&answer, r#"{"mods":[]}"#).unwrap();
+        assert_eq!(r#"{"mods":[]}"#, fs::read_to_string(&answer).unwrap());
+
+        write_answer(&answer, r#"{"error":"refused"}"#).unwrap();
+        assert_eq!(r#"{"error":"refused"}"#, fs::read_to_string(&answer).unwrap());
+
+        let entries: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(vec![answer.file_name().unwrap().to_os_string()], entries);
+    }
+
+    #[test]
+    fn unpacks_lib_skips_native_and_tracks_parents_first() {
+        let dir = TestDir::new("unpack");
+        let jar = dir.path().join("modloader.jar");
+        write_zip(
+            &jar,
+            &[
+                ("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\n"),
+                ("lib/native/linux-x86_64/libmodloader_agent.so", b"elf"),
+                ("lib/runtime/b.jar", b"jar-b"),
+                ("lib/runtime/a.jar", b"jar-a"),
+                ("lib/boot/bridge.jar", b"bridge"),
+            ],
+        );
+
+        let dest = dir.path().join("unpacked");
+        let mut tracked = Vec::new();
+        unpack_lib_into(&jar, &dest, &mut |path| tracked.push(path.to_path_buf())).unwrap();
+
+        assert!(!dest.join("native").exists());
+        assert_eq!(b"bridge".as_slice(), fs::read(dest.join("boot/bridge.jar")).unwrap().as_slice());
+        assert_eq!(
+            vec![dest.join("runtime/a.jar"), dest.join("runtime/b.jar")],
+            sorted_jars(&dest.join("runtime")).unwrap()
+        );
+        assert_eq!(dest.join("boot/bridge.jar"), first_jar(&dest.join("boot")).unwrap());
+        assert_eq!(b"bridge".as_slice(), entry_bytes(&jar, "lib/boot/bridge.jar").unwrap().as_slice());
+        assert!(entry_bytes(&jar, "lib/missing.jar").is_err());
+
+        // Parents must appear before their children so Java's LIFO deleteOnExit removes children first.
+        let root_pos = tracked.iter().position(|p| p == &dest).unwrap();
+        let boot_pos = tracked.iter().position(|p| p == &dest.join("boot")).unwrap();
+        let bridge_pos = tracked.iter().position(|p| p == &dest.join("boot/bridge.jar")).unwrap();
+        assert!(root_pos < boot_pos && boot_pos < bridge_pos);
+    }
+
+    #[test]
+    fn rejects_path_traversal_entries() {
+        let dir = TestDir::new("traversal");
+        let jar = dir.path().join("evil.jar");
+        write_zip(&jar, &[("lib/../escape.jar", b"nope")]);
+        let dest = dir.path().join("unpacked");
+        let err = unpack_lib_into(&jar, &dest, &mut |_| {}).unwrap_err();
+        assert!(err.contains("unsafe archive path"), "{err}");
+    }
+
+    #[test]
+    fn pins_jvmti_capabilities_and_abi_sizes() {
+        assert_eq!([(1 << 0) | (1 << 9), 1 << 5, 0, 0], JvmtiCapabilities::for_modloader().words);
+        assert_eq!([1 << 0, 0, 0, 0], JvmtiCapabilities::tag_only().words);
+        assert_eq!(16, size_of::<JvmtiCapabilities>());
+        assert_eq!(8, size_of::<JValue>());
+        assert_eq!(236 * size_of::<*mut c_void>(), size_of::<JNINativeInterface>());
+        assert_eq!(156 * size_of::<*mut c_void>(), size_of::<JvmtiInterface>());
+        assert_eq!(39 * size_of::<*mut c_void>(), size_of::<JvmtiEventCallbacks>());
+    }
 }
