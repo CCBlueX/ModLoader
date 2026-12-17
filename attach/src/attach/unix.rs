@@ -3,10 +3,14 @@
 
 #[cfg(target_os = "linux")]
 use std::ffi::OsStr;
+#[cfg(target_os = "macos")]
+use std::ffi::OsString;
 #[cfg(target_os = "linux")]
 use std::fs::OpenOptions;
 use std::fs::{self, File};
 use std::io;
+#[cfg(target_os = "macos")]
+use std::os::unix::ffi::OsStringExt;
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::FileExt;
 use std::os::unix::fs::MetadataExt;
@@ -17,6 +21,8 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+use libc::{_CS_DARWIN_USER_TEMP_DIR, PATH_MAX, confstr};
 use libc::{SIGQUIT, geteuid, kill, pid_t};
 #[cfg(target_os = "linux")]
 use object::{File as ObjectFile, Object, ObjectSegment, ObjectSymbol, ReadCache};
@@ -187,11 +193,6 @@ fn symbol_address(file: &Path, start: u64, name: &str) -> Option<u64> {
 /// @agent claude-fable-5-2
 #[cfg(target_os = "macos")]
 fn temp_directory() -> PathBuf {
-    use std::ffi::OsString;
-    use std::os::unix::ffi::OsStringExt;
-
-    use libc::{_CS_DARWIN_USER_TEMP_DIR, PATH_MAX, confstr};
-
     let mut path = vec![0u8; PATH_MAX as usize];
     let length = unsafe { confstr(_CS_DARWIN_USER_TEMP_DIR, path.as_mut_ptr().cast(), path.len()) };
     if length == 0 || length > path.len() {
@@ -213,6 +214,7 @@ fn temp_directory() -> PathBuf {
 #[cfg(test)]
 #[cfg(target_os = "linux")]
 mod tests {
+    use std::fs;
     use std::io::{BufRead, BufReader};
     use std::path::PathBuf;
     use std::process::{Command, Stdio};
@@ -238,7 +240,7 @@ mod tests {
     #[test]
     fn attaches_with_disable_attach_mechanism() {
         let source = Builder::new().suffix(".java").tempfile().unwrap();
-        std::fs::write(
+        fs::write(
             source.path(),
             "class Hold { public static void main(String[] a) throws Exception { System.out.println(\"ready\"); System.out.flush(); Thread.sleep(30000); } }\n",
         )

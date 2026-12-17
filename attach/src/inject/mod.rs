@@ -1,13 +1,13 @@
 //! Loads the native agent into a running JVM without using its attach listener.
 
 #[cfg(target_os = "linux")]
-#[path = "inject/linux.rs"]
+#[path = "linux.rs"]
 mod os;
 #[cfg(target_os = "macos")]
-#[path = "inject/macos.rs"]
+#[path = "macos.rs"]
 mod os;
 #[cfg(windows)]
-#[path = "inject/windows.rs"]
+#[path = "windows.rs"]
 mod os;
 
 use std::fs;

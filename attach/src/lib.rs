@@ -26,8 +26,12 @@ mod namespace;
 
 use std::collections::HashMap;
 use std::env::consts::{ARCH, DLL_PREFIX, DLL_SUFFIX, OS};
+#[cfg(unix)]
+use std::fs::Permissions;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, copy};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -353,12 +357,7 @@ fn extract_native_agent(jar: &Path) -> io::Result<PathBuf> {
     let mut staged = NamedTempFile::new_in(&dir)?;
     copy(&mut entry, &mut staged)?;
     #[cfg(unix)]
-    {
-        use std::fs::Permissions;
-        use std::os::unix::fs::PermissionsExt;
-
-        fs::set_permissions(staged.path(), Permissions::from_mode(0o700))?;
-    }
+    fs::set_permissions(staged.path(), Permissions::from_mode(0o700))?;
     match staged.persist_noclobber(&target) {
         Ok(_) => Ok(target),
         Err(err) if err.error.kind() == ErrorKind::AlreadyExists => Ok(target),

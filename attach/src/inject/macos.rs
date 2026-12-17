@@ -164,7 +164,7 @@ mod arch {
 
     const ARM_THREAD_STATE64: c_int = 6;
     // In 32-bit words, as the kernel counts thread state: 68.
-    const ARM_THREAD_STATE64_COUNT: u32 = (mem::size_of::<ThreadState>() / 4) as u32;
+    const ARM_THREAD_STATE64_COUNT: u32 = (size_of::<ThreadState>() / 4) as u32;
 
     /// @agent kimi-k3.1-pro
     #[repr(C)]
@@ -308,7 +308,7 @@ mod arch {
     use super::{Injection, check, symbol, thread_create_running};
 
     const X86_THREAD_STATE64: c_int = 4;
-    const X86_THREAD_STATE64_COUNT: u32 = (mem::size_of::<ThreadState>() / 4) as u32;
+    const X86_THREAD_STATE64_COUNT: u32 = (size_of::<ThreadState>() / 4) as u32;
 
     /// @agent kimi-k3.1-pro
     #[repr(C)]

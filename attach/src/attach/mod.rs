@@ -2,10 +2,10 @@
 //! the request goes over the pipe as it does over the socket elsewhere.
 
 #[cfg(unix)]
-#[path = "attach/unix.rs"]
+#[path = "unix.rs"]
 mod os;
 #[cfg(windows)]
-#[path = "attach/windows.rs"]
+#[path = "windows.rs"]
 mod os;
 
 use std::io::{self, Read, Write};
