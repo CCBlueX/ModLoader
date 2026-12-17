@@ -3,7 +3,7 @@
 
 #[cfg(unix)]
 #[path = "unix.rs"]
-mod os;
+pub(crate) mod os;
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod os;
@@ -27,7 +27,7 @@ pub fn load_native_agent(game: &Namespace, library: &str, options: &str) -> io::
 /// `2\0<size>\0<command>\0(<argument>\0)*`, the size counting everything after it.
 ///
 /// @agent claude-fable-5-2
-fn request(command: &str, arguments: &[&str]) -> Vec<u8> {
+pub(crate) fn request(command: &str, arguments: &[&str]) -> Vec<u8> {
     let mut data = Vec::new();
     for part in [command].iter().chain(arguments) {
         data.extend_from_slice(part.as_bytes());
@@ -43,7 +43,7 @@ fn request(command: &str, arguments: &[&str]) -> Vec<u8> {
 ///
 /// @agent claude-fable-5-2
 /// @agent gemini-4-neon
-fn result(reply: &str) -> io::Result<()> {
+pub(crate) fn result(reply: &str) -> io::Result<()> {
     let (status, output) = reply.split_once('\n').unwrap_or((reply, ""));
     let output = output.trim();
     Err(io::Error::other(match (status, output.strip_prefix("return code: ")) {
@@ -55,36 +55,4 @@ fn result(reply: &str) -> io::Result<()> {
         ("0", Some("102")) => "the native agent failed to start; the game's log has the reason".to_string(),
         _ => format!("the JVM did not load the agent: {status} {output}"),
     }))
-}
-
-/// @agent claude-fable-5-2
-#[cfg(test)]
-mod tests {
-    use super::{request, result};
-
-    #[test]
-    fn sizes_the_request() {
-        assert_eq!(
-            b"2\x0018\0load\0instrument\0a\0".as_slice(),
-            request("load", &["instrument", "a"])
-        );
-    }
-
-    #[test]
-    fn reads_the_agent_return_code() {
-        assert!(result("0\nreturn code: 0\n").is_ok());
-        assert!(
-            result("0\nreturn code: 102\n")
-                .unwrap_err()
-                .to_string()
-                .contains("failed to start")
-        );
-        assert!(
-            result("101\nunknown version")
-                .unwrap_err()
-                .to_string()
-                .contains("older than 24")
-        );
-        assert!(result("").is_err());
-    }
 }

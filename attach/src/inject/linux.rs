@@ -227,7 +227,7 @@ fn stop(pid: pid_t, signal: c_int) -> io::Result<()> {
 /// Finds an exported function in the C library mapped by the game.
 ///
 /// @agent kimi-k3.1-pro
-fn find_function(game: &Namespace, name: &str) -> io::Result<u64> {
+pub(crate) fn find_function(game: &Namespace, name: &str) -> io::Result<u64> {
     let maps = fs::read_to_string(format!("/proc/{}/maps", game.host()))?;
     for line in maps.lines() {
         let Some((start, offset, path)) = parse_mapping(line) else {
@@ -257,7 +257,7 @@ fn is_c_library(path: &Path) -> bool {
 }
 
 /// @agent kimi-k3.1-pro
-fn parse_mapping(line: &str) -> Option<(u64, u64, PathBuf)> {
+pub(crate) fn parse_mapping(line: &str) -> Option<(u64, u64, PathBuf)> {
     let mut fields = line.splitn(6, ' ');
     let range = fields.next()?;
     fields.next()?;
@@ -293,28 +293,4 @@ fn symbol_address(file: &Path, start: u64, name: &str) -> Option<u64> {
         .find(|segment| segment.file_range().0 == 0)
         .map_or(0, |segment| segment.address());
     Some(start.wrapping_sub(vaddr).wrapping_add(symbol.address()))
-}
-
-/// @agent kimi-k3.1-pro
-#[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-    use std::process;
-
-    use super::{find_function, parse_mapping};
-    use crate::namespace::Namespace;
-
-    #[test]
-    fn reads_a_library_mapping() {
-        let line = "7f0000005000-7f0000006000 r--p 00000000 08:01 3 /opt/my jdk/lib/libc.so.6";
-        assert_eq!(
-            Some((0x7f0000005000, 0, PathBuf::from("/opt/my jdk/lib/libc.so.6"))),
-            parse_mapping(line)
-        );
-    }
-
-    #[test]
-    fn finds_the_c_library_in_this_process() {
-        assert!(find_function(&Namespace::of(process::id()), "dlopen").unwrap() != 0);
-    }
 }

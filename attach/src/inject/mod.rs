@@ -2,7 +2,7 @@
 
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
-mod os;
+pub(crate) mod os;
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
 mod os;
