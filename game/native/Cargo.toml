@@ -11,6 +11,7 @@ name = "modloader_agent"
 crate-type = ["cdylib"]
 
 [dependencies]
+thiserror = "2"
 # Unpacks lib/ from modloader.jar inside the game.
 zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

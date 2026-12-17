@@ -1,6 +1,7 @@
 //! Native JVMTI agent loaded directly into a running Minecraft JVM.
 
 mod abi;
+mod error;
 mod jni;
 mod jvmti;
 mod loader;
@@ -24,6 +25,7 @@ use crate::abi::{
     JNI_ERR, JNI_OK, JVMTI_ERROR_NONE, JVMTI_VERSION_11, JVMTI_VERSION_21, JavaVM, JvmtiCapabilities,
     JvmtiEventCallbacks, jint, jobject,
 };
+use crate::error::{Error, Result};
 use crate::jni::Env;
 use crate::jvmti::{Jvmti, created_vm};
 use crate::loader::{close_loader, invoke_apply, start_loader};
@@ -169,7 +171,7 @@ unsafe fn request_entry(vm: *mut JavaVM, options: *const c_char) -> jint {
         let mut state = AGENT.lock().unwrap_or_else(PoisonError::into_inner);
         match unsafe { handle_request(vm, env, &mut state, Path::new(jar_path), request) } {
             Ok(text) => text,
-            Err(message) => message,
+            Err(error) => error.to_string(),
         }
     };
 
@@ -193,43 +195,49 @@ pub(crate) fn write_answer(answer: &Path, text: &str) -> io::Result<()> {
 }
 
 /// @agent gemini-4-neon
-pub(crate) fn runtime() -> Result<Jvmti, &'static str> {
-    RUNTIME.get().copied().ok_or("JVMTI agent is not initialized")
+pub(crate) fn runtime() -> Result<Jvmti> {
+    RUNTIME
+        .get()
+        .copied()
+        .ok_or(Error::Jni("JVMTI agent is not initialized"))
 }
 
 /// @agent gemini-4-neon
-unsafe fn ensure_runtime(vm: *mut JavaVM, env: Env) -> Result<Jvmti, String> {
+unsafe fn ensure_runtime(vm: *mut JavaVM, env: Env) -> Result<Jvmti> {
     if let Some(&jvmti) = RUNTIME.get() {
         return Ok(jvmti);
     }
     let jvmti = unsafe { Jvmti::get_env(vm, JVMTI_VERSION_21) }
         .or_else(|_| unsafe { Jvmti::get_env(vm, JVMTI_VERSION_11) })
-        .map_err(|e| format!("cannot obtain JVMTI environment ({e})"))?;
+        .map_err(|code| Error::JvmtiEnv {
+            context: "cannot obtain JVMTI environment",
+            code,
+        })?;
 
     let caps = JvmtiCapabilities::for_modloader();
     let err = unsafe { jvmti.add_capabilities(&caps) };
     if err != JVMTI_ERROR_NONE {
-        return Err(format!("AddCapabilities failed: {}", unsafe { jvmti.error_name(err) }));
+        return Err(unsafe { Error::jvmti(jvmti, "AddCapabilities", err) });
     }
 
     let mut callbacks = JvmtiEventCallbacks::default();
     callbacks.slots[4] = class_file_load_hook as *mut c_void;
     let err = unsafe { jvmti.set_event_callbacks(&callbacks) };
     if err != JVMTI_ERROR_NONE {
-        return Err(format!("SetEventCallbacks failed: {}", unsafe { jvmti.error_name(err) }));
+        return Err(unsafe { Error::jvmti(jvmti, "SetEventCallbacks", err) });
     }
 
     // Separate JVMTI environment keeps ClassLoader tracking tags isolated from heap-walk tags.
     let tag_jvmti = unsafe { Jvmti::get_env(vm, JVMTI_VERSION_21) }
         .or_else(|_| unsafe { Jvmti::get_env(vm, JVMTI_VERSION_11) })
-        .map_err(|e| format!("cannot obtain tagging JVMTI environment ({e})"))?;
+        .map_err(|code| Error::JvmtiEnv {
+            context: "cannot obtain tagging JVMTI environment",
+            code,
+        })?;
     let tag_caps = JvmtiCapabilities::tag_only();
     let err = unsafe { tag_jvmti.add_capabilities(&tag_caps) };
     if err != JVMTI_ERROR_NONE {
-        return Err(format!(
-            "AddCapabilities(tag) failed: {}",
-            unsafe { tag_jvmti.error_name(err) }
-        ));
+        return Err(unsafe { Error::jvmti(tag_jvmti, "AddCapabilities(tag)", err) });
     }
 
     unsafe { refs::install(env, jvmti, tag_jvmti) }?;
@@ -244,11 +252,11 @@ unsafe fn handle_request(
     state: &mut AgentState,
     jar: &Path,
     request: &str,
-) -> Result<String, String> {
+) -> Result<String> {
     let jvmti = unsafe { ensure_runtime(vm, env) }?;
     let version = fs::metadata(jar)
         .and_then(|meta| meta.modified())
-        .map_err(|e| format!("cannot read {}: {e}", jar.display()))?;
+        .map_err(|source| Error::io("cannot read", jar, source))?;
 
     if state.loader == 0 || state.loader_version != Some(version) {
         if state.loader != 0 {

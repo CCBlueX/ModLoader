@@ -62,6 +62,6 @@ fn rejects_path_traversal_entries() {
     let jar = dir.path().join("evil.jar");
     write_zip(&jar, &[("lib/../escape.jar", b"nope")]);
     let dest = dir.path().join("unpacked");
-    let err = unpack_lib_into(&jar, &dest, &mut |_| {}).unwrap_err();
+    let err = unpack_lib_into(&jar, &dest, &mut |_| {}).unwrap_err().to_string();
     assert!(err.contains("unsafe archive path"), "{err}");
 }

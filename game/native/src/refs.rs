@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{OnceLock, PoisonError, RwLock};
 
 use crate::abi::{JNI_SLOT_DELETE_GLOBAL_REF, JNI_SLOT_NEW_GLOBAL_REF, JNIEnv, JNINativeInterface, JVMTI_ERROR_NONE, jobject};
+use crate::error::{Error, Result};
 use crate::jni::Env;
 use crate::jvmti::Jvmti;
 
@@ -63,12 +64,12 @@ impl Drop for ReentryGuard {
 /// Wraps JNI NewGlobalRef and DeleteGlobalRef via JVMTI SetJNIFunctionTable once per agent load.
 ///
 /// @agent gemini-4-neon
-pub unsafe fn install(env: Env, jvmti: Jvmti, tag_jvmti: Jvmti) -> Result<(), String> {
+pub unsafe fn install(env: Env, jvmti: Jvmti, tag_jvmti: Jvmti) -> Result<()> {
     if HOOK.get().is_some() {
         return Ok(());
     }
     let table_ptr = unsafe { jvmti.get_jni_function_table() }
-        .map_err(|e| format!("GetJNIFunctionTable failed: {}", unsafe { jvmti.error_name(e) }))?;
+        .map_err(|e| unsafe { Error::jvmti(jvmti, "GetJNIFunctionTable", e) })?;
     let mut table: JNINativeInterface = unsafe { *table_ptr };
     unsafe { jvmti.deallocate(table_ptr.cast()) };
 
@@ -77,12 +78,12 @@ pub unsafe fn install(env: Env, jvmti: Jvmti, tag_jvmti: Jvmti) -> Result<(), St
 
     let local_class = unsafe { env.find_class(c"java/lang/Class") };
     if local_class.is_null() {
-        return Err("FindClass(java/lang/Class) returned null".to_string());
+        return Err(Error::Jni("FindClass(java/lang/Class) returned null"));
     }
     let class_class = unsafe { orig_new(env.0, local_class) };
     unsafe { env.delete_local_ref(local_class) };
     if class_class.is_null() {
-        return Err("NewGlobalRef(java/lang/Class) returned null".to_string());
+        return Err(Error::Jni("NewGlobalRef(java/lang/Class) returned null"));
     }
 
     let global_table = unsafe { (*env.0).functions as usize };
@@ -99,7 +100,7 @@ pub unsafe fn install(env: Env, jvmti: Jvmti, tag_jvmti: Jvmti) -> Result<(), St
     table.slots[JNI_SLOT_DELETE_GLOBAL_REF] = hooked_delete_global_ref as *mut c_void;
     let err = unsafe { jvmti.set_jni_function_table(&table) };
     if err != JVMTI_ERROR_NONE {
-        return Err(format!("SetJNIFunctionTable failed: {}", unsafe { jvmti.error_name(err) }));
+        return Err(unsafe { Error::jvmti(jvmti, "SetJNIFunctionTable", err) });
     }
     Ok(())
 }
@@ -153,7 +154,7 @@ pub unsafe fn orig_delete_global_ref(env: Env, gref: jobject) {
 /// Starts tracking JNI GlobalRefs that reference `loader`, its classes, or instances of its classes.
 ///
 /// @agent gemini-4-neon
-pub unsafe fn track_class_loader(loader: jobject) -> Result<(), String> {
+pub unsafe fn track_class_loader(loader: jobject) -> Result<()> {
     if loader.is_null() {
         return Ok(());
     }
@@ -176,7 +177,7 @@ pub unsafe fn track_class_loader(loader: jobject) -> Result<(), String> {
         ACTIVE_LOADERS.fetch_sub(1, Ordering::Release);
         let mut tracker = tracker().write().unwrap_or_else(PoisonError::into_inner);
         tracker.by_loader.remove(&tag);
-        return Err(format!("SetTag failed: {}", unsafe { hook.tag_jvmti.error_name(err) }));
+        return Err(unsafe { Error::jvmti(hook.tag_jvmti, "SetTag", err) });
     }
     Ok(())
 }

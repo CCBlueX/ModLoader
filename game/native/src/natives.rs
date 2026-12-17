@@ -11,6 +11,7 @@ use crate::abi::{
     JVMTI_ERROR_UNMODIFIABLE_CLASS, JVMTI_EVENT_CLASS_FILE_LOAD_HOOK, JvmtiClassDefinition, JvmtiEnv, jboolean,
     jbyteArray, jclass, jint, jobject, jobjectArray, jsize, jstring,
 };
+use crate::error::{Error, Result};
 use crate::jni::Env;
 use crate::{os, refs, runtime};
 
@@ -31,7 +32,7 @@ thread_local! {
 /// Registers every native method declared on `net.ccbluex.modloader.Jvm`.
 ///
 /// @agent gemini-4-neon
-pub(crate) unsafe fn register_jvm_natives(env: Env, jvm_cls: jclass) -> Result<(), String> {
+pub(crate) unsafe fn register_jvm_natives(env: Env, jvm_cls: jclass) -> Result<()> {
     let methods = [
         JNINativeMethod {
             name: c"loadedClasses".as_ptr(),
@@ -100,7 +101,7 @@ pub(crate) unsafe fn register_jvm_natives(env: Env, jvm_cls: jclass) -> Result<(
         },
     ];
     if unsafe { env.register_natives(jvm_cls, &methods) } != JNI_OK {
-        return Err(unsafe { env.take_exception() }.unwrap_or_else(|| "RegisterNatives failed".to_string()));
+        return Err(unsafe { Error::jni_or_exception(env, "RegisterNatives failed") });
     }
     Ok(())
 }
@@ -375,8 +376,8 @@ unsafe extern "system" fn jvm_class_bytes(raw_env: *mut JNIEnv, _cls: jclass, ta
 /// @agent gemini-4-neon
 unsafe extern "system" fn jvm_track_class_loader(raw_env: *mut JNIEnv, _cls: jclass, loader: jobject) {
     let env = Env(raw_env);
-    if let Err(msg) = unsafe { refs::track_class_loader(loader) } {
-        unsafe { env.throw_new(c"java/lang/IllegalStateException", &msg) };
+    if let Err(err) = unsafe { refs::track_class_loader(loader) } {
+        unsafe { env.throw_new(c"java/lang/IllegalStateException", &err.to_string()) };
     }
 }
 
