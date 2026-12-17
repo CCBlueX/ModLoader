@@ -529,10 +529,7 @@ final class Constructors {
             return isTypeGameVisible(Type.getType(internalName));
         }
         return internalName.equals(outliner.baseline.name)
-                || internalName.startsWith("java/")
-                || internalName.startsWith("javax/")
-                || internalName.startsWith("jdk/")
-                || internalName.startsWith("sun/")
+                || ClassFiles.isJdk(internalName)
                 || outliner.game.get(internalName) != null;
     }
 }

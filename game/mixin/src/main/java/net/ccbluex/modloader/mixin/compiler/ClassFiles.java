@@ -20,6 +20,7 @@ import org.objectweb.asm.tree.MethodNode;
  *
  * @agent claude-fable-5-2
  * @agent claude-opus-5-5
+ * @agent gemini-4-neon
  */
 final class ClassFiles {
 
@@ -102,6 +103,14 @@ final class ClassFiles {
             }
         }
         return inherited;
+    }
+
+    /** Whether the internal name belongs to a JDK package. */
+    static boolean isJdk(String internalName) {
+        return internalName.startsWith("java/")
+                || internalName.startsWith("javax/")
+                || internalName.startsWith("jdk/")
+                || internalName.startsWith("sun/");
     }
 
     /** Whether the class, by internal name, is {@code ancestor} or extends it. */

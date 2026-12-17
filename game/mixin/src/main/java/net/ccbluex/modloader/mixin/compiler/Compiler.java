@@ -14,6 +14,7 @@ import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import net.ccbluex.modloader.Framework;
+import net.ccbluex.modloader.Instance;
 import net.ccbluex.modloader.mixin.MixinCompiler;
 import net.ccbluex.modloader.mixin.MixinCompiler.GameConfig;
 import net.ccbluex.modloader.mixin.Redefinition;
@@ -51,7 +52,7 @@ public final class Compiler implements MixinCompiler {
             Function<String, byte @Nullable []> sources,
             Function<String, byte @Nullable []> classes,
             Predicate<String> initialized) {
-        MixinSession mixin = new MixinSession(sources, classes, Framework.hasClass("net.minecraft.client.Minecraft"),
+        MixinSession mixin = new MixinSession(sources, classes, Instance.isClient(),
                 replacements);
         configs.forEach((mod, names) -> names.forEach(
                 config -> mixin.add(mod, config, relaxed.contains(mod), FabricUtil.COMPATIBILITY_LATEST)));

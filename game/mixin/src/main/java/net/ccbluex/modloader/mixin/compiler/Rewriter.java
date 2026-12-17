@@ -39,6 +39,7 @@ import org.objectweb.asm.tree.VarInsnNode;
  *
  * @agent claude-fable-5-2
  * @agent claude-opus-5-5
+ * @agent gemini-4-neon
  */
 final class Rewriter {
 
@@ -441,8 +442,7 @@ final class Rewriter {
      * compiled.
      */
     private boolean isGame(String owner) {
-        return !owner.startsWith("[") && !owner.startsWith("java/") && !owner.startsWith("javax/")
-                && !owner.startsWith("jdk/") && !owner.startsWith("sun/")
+        return !owner.startsWith("[") && !ClassFiles.isJdk(owner)
                 && !owner.startsWith("org/spongepowered/asm/synthetic/") && game.get(owner) != null;
     }
 

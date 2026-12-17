@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.jar.Manifest;
 import net.ccbluex.modloader.Framework;
+import net.ccbluex.modloader.Instance;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.loader.impl.FabricLoaderImpl;
 import net.fabricmc.loader.impl.game.GameProvider;
@@ -27,6 +28,7 @@ import org.jspecify.annotations.Nullable;
  * a game Fabric started. The game runs already, so there is nothing to locate, transform or launch.
  *
  * @agent claude-opus-5-5
+ * @agent gemini-4-neon
  */
 final class RunningInstance extends FabricLauncherBase implements GameProvider {
 
@@ -177,7 +179,7 @@ final class RunningInstance extends FabricLauncherBase implements GameProvider {
 
     @Override
     public EnvType getEnvironmentType() {
-        return Framework.hasClass("net.minecraft.client.Minecraft") ? EnvType.CLIENT : EnvType.SERVER;
+        return Instance.isClient() ? EnvType.CLIENT : EnvType.SERVER;
     }
 
     @Override

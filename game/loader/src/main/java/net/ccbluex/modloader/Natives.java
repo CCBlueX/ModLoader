@@ -31,6 +31,12 @@ final class Natives {
     private record UnloaderRef(String name, Cleaner.Cleanable cleanable) {
     }
 
+    /** @agent gemini-4-neon */
+    @FunctionalInterface
+    private interface CleanableVisitor {
+        void visit(Cleaner.Cleanable cleanable, Object action) throws ReflectiveOperationException;
+    }
+
     private Natives() {
     }
 
@@ -330,63 +336,25 @@ final class Natives {
             return;
         }
         try {
-            Class<?> factoryClass = Class.forName("jdk.internal.ref.CleanerFactory");
-            Cleaner cleaner = (Cleaner) factoryClass.getMethod("cleaner").invoke(null);
-            Class<?> implClass = Class.forName("jdk.internal.ref.CleanerImpl");
-            Method getImpl = implClass.getDeclaredMethod("getCleanerImpl", Cleaner.class);
-            getImpl.setAccessible(true);
-            Object impl = getImpl.invoke(null, cleaner);
-            Field activeListField = implClass.getDeclaredField("activeList");
-            activeListField.setAccessible(true);
-            Object activeList = activeListField.get(impl);
-
-            Field headField = activeList.getClass().getDeclaredField("head");
-            headField.setAccessible(true);
-            Class<?> nodeClass = Class.forName("jdk.internal.ref.CleanerImpl$CleanableList$Node");
-            Field arrField = nodeClass.getDeclaredField("arr");
-            arrField.setAccessible(true);
-            Field sizeField = nodeClass.getDeclaredField("size");
-            sizeField.setAccessible(true);
-            Field nextField = nodeClass.getDeclaredField("next");
-            nextField.setAccessible(true);
-
-            Class<?> refClass = Class.forName("jdk.internal.ref.CleanerImpl$PhantomCleanableRef");
-            Field actionField = refClass.getDeclaredField("action");
-            actionField.setAccessible(true);
-
             List<Cleaner.Cleanable> toClean = new ArrayList<>();
             List<ThreadPoolExecutor> pools = new ArrayList<>();
-            synchronized (activeList) {
-                Object node = headField.get(activeList);
-                while (node != null) {
-                    Object[] arr = (Object[]) arrField.get(node);
-                    int size = sizeField.getInt(node);
-                    for (int i = size - 1; i >= 0; i--) {
-                        Object item = arr[i];
-                        if (!refClass.isInstance(item)) {
-                            continue;
-                        }
-                        Object action = actionField.get(item);
-                        if (action == null
-                                || !action.getClass().getName().contains("AutoShutdownDelegatedExecutorService")) {
-                            continue;
-                        }
-                        for (Field f : action.getClass().getDeclaredFields()) {
-                            if (Modifier.isStatic(f.getModifiers())) {
-                                continue;
-                            }
-                            f.setAccessible(true);
-                            if (f.get(action) instanceof ThreadPoolExecutor pool
-                                    && belongsToLoader(pool.getThreadFactory(), loaders)) {
-                                toClean.add((Cleaner.Cleanable) item);
-                                pools.add(pool);
-                                break;
-                            }
-                        }
-                    }
-                    node = nextField.get(node);
+            walkCleanables((cleanable, action) -> {
+                if (!action.getClass().getName().contains("AutoShutdownDelegatedExecutorService")) {
+                    return;
                 }
-            }
+                for (Field f : action.getClass().getDeclaredFields()) {
+                    if (Modifier.isStatic(f.getModifiers())) {
+                        continue;
+                    }
+                    f.setAccessible(true);
+                    if (f.get(action) instanceof ThreadPoolExecutor pool
+                            && belongsToLoader(pool.getThreadFactory(), loaders)) {
+                        toClean.add(cleanable);
+                        pools.add(pool);
+                        break;
+                    }
+                }
+            });
             for (ThreadPoolExecutor pool : pools) {
                 pool.shutdownNow();
             }
@@ -476,58 +444,19 @@ final class Natives {
      * order) and invokes {@link Cleaner.Cleanable#clean()} on every {@code NativeLibraries$Unloader} in {@code names}.
      */
     private static Set<String> cleanNativeUnloaders(Set<String> names) throws ReflectiveOperationException {
-        Class<?> factoryClass = Class.forName("jdk.internal.ref.CleanerFactory");
-        Cleaner cleaner = (Cleaner) factoryClass.getMethod("cleaner").invoke(null);
-        Class<?> implClass = Class.forName("jdk.internal.ref.CleanerImpl");
-        Method getImpl = implClass.getDeclaredMethod("getCleanerImpl", Cleaner.class);
-        getImpl.setAccessible(true);
-        Object impl = getImpl.invoke(null, cleaner);
-        Field activeListField = implClass.getDeclaredField("activeList");
-        activeListField.setAccessible(true);
-        Object activeList = activeListField.get(impl);
-
-        Class<?> listClass = activeList.getClass();
-        Field headField = listClass.getDeclaredField("head");
-        headField.setAccessible(true);
-
-        Class<?> nodeClass = Class.forName("jdk.internal.ref.CleanerImpl$CleanableList$Node");
-        Field arrField = nodeClass.getDeclaredField("arr");
-        arrField.setAccessible(true);
-        Field sizeField = nodeClass.getDeclaredField("size");
-        sizeField.setAccessible(true);
-        Field nextField = nodeClass.getDeclaredField("next");
-        nextField.setAccessible(true);
-
-        Class<?> refClass = Class.forName("jdk.internal.ref.CleanerImpl$PhantomCleanableRef");
-        Field actionField = refClass.getDeclaredField("action");
-        actionField.setAccessible(true);
-
         Class<?> unloaderClass = Class.forName("jdk.internal.loader.NativeLibraries$Unloader");
         Field nameField = unloaderClass.getDeclaredField("name");
         nameField.setAccessible(true);
 
         List<UnloaderRef> matched = new ArrayList<>();
-        synchronized (activeList) {
-            Object node = headField.get(activeList);
-            while (node != null) {
-                Object[] arr = (Object[]) arrField.get(node);
-                int size = sizeField.getInt(node);
-                // CleanableList prepends new nodes at head and appends within each node: walk head->next, size-1..0.
-                for (int i = size - 1; i >= 0; i--) {
-                    Object item = arr[i];
-                    if (refClass.isInstance(item)) {
-                        Object action = actionField.get(item);
-                        if (unloaderClass.isInstance(action)) {
-                            String libName = (String) nameField.get(action);
-                            if (libName != null && names.contains(libName)) {
-                                matched.add(new UnloaderRef(libName, (Cleaner.Cleanable) item));
-                            }
-                        }
-                    }
+        walkCleanables((cleanable, action) -> {
+            if (unloaderClass.isInstance(action)) {
+                String libName = (String) nameField.get(action);
+                if (libName != null && names.contains(libName)) {
+                    matched.add(new UnloaderRef(libName, cleanable));
                 }
-                node = nextField.get(node);
             }
-        }
+        });
 
         List<String> cleaned = new ArrayList<>(matched.size());
         for (UnloaderRef entry : matched) {
@@ -540,6 +469,55 @@ final class Natives {
             }
         }
         return Set.copyOf(cleaned);
+    }
+
+    /**
+     * Walks {@code CleanerFactory.cleaner()}'s {@code activeList} newest-to-oldest (exact reverse registration
+     * order), invoking {@code visitor} for every {@code PhantomCleanableRef} whose action is non-null.
+     */
+    private static void walkCleanables(CleanableVisitor visitor) throws ReflectiveOperationException {
+        Class<?> factoryClass = Class.forName("jdk.internal.ref.CleanerFactory");
+        Cleaner cleaner = (Cleaner) factoryClass.getMethod("cleaner").invoke(null);
+        Class<?> implClass = Class.forName("jdk.internal.ref.CleanerImpl");
+        Method getImpl = implClass.getDeclaredMethod("getCleanerImpl", Cleaner.class);
+        getImpl.setAccessible(true);
+        Object impl = getImpl.invoke(null, cleaner);
+        Field activeListField = implClass.getDeclaredField("activeList");
+        activeListField.setAccessible(true);
+        Object activeList = activeListField.get(impl);
+
+        Field headField = activeList.getClass().getDeclaredField("head");
+        headField.setAccessible(true);
+        Class<?> nodeClass = Class.forName("jdk.internal.ref.CleanerImpl$CleanableList$Node");
+        Field arrField = nodeClass.getDeclaredField("arr");
+        arrField.setAccessible(true);
+        Field sizeField = nodeClass.getDeclaredField("size");
+        sizeField.setAccessible(true);
+        Field nextField = nodeClass.getDeclaredField("next");
+        nextField.setAccessible(true);
+
+        Class<?> refClass = Class.forName("jdk.internal.ref.CleanerImpl$PhantomCleanableRef");
+        Field actionField = refClass.getDeclaredField("action");
+        actionField.setAccessible(true);
+
+        synchronized (activeList) {
+            Object node = headField.get(activeList);
+            while (node != null) {
+                Object[] arr = (Object[]) arrField.get(node);
+                int size = sizeField.getInt(node);
+                // CleanableList prepends new nodes at head and appends within each node: walk head->next, size-1..0.
+                for (int i = size - 1; i >= 0; i--) {
+                    Object item = arr[i];
+                    if (refClass.isInstance(item)) {
+                        Object action = actionField.get(item);
+                        if (action != null) {
+                            visitor.visit((Cleaner.Cleanable) item, action);
+                        }
+                    }
+                }
+                node = nextField.get(node);
+            }
+        }
     }
 
     /** JDK 25 keeps loadedLibraryNames on NativeLibraries; JDK 27 moved it to NativeLibraries$Holder. */

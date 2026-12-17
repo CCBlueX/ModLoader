@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 import net.ccbluex.modloader.Framework;
+import net.ccbluex.modloader.Instance;
 import net.ccbluex.modloader.ModClassLoader;
 import net.ccbluex.modloader.ModFile;
 import net.fabricmc.api.ClientModInitializer;
@@ -187,7 +188,7 @@ final class FabricMod extends ModFile {
     }
 
     private static String side() {
-        return Framework.hasClass("net.minecraft.client.Minecraft") ? "client" : "server";
+        return Instance.isClient() ? "client" : "server";
     }
 
     private static JsonArray array(JsonObject object, String key) {
